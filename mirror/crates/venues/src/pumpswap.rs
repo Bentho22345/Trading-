@@ -33,6 +33,17 @@ pub struct Pool {
 }
 
 impl Pool {
+    /// Native builders support pools quoted in WSOL. Some pools are inverted
+    /// (base = WSOL, quote = memecoin; seen on mainnet 2026-12-02): those
+    /// must go through the Jupiter fallback.
+    pub fn native_supported(&self) -> bool {
+        self.quote_mint == pk::WSOL_MINT() && self.base_mint != pk::WSOL_MINT() && !self.is_cashback_coin
+    }
+    /// The non-SOL mint of the pool, whichever side it is on.
+    pub fn memecoin(&self) -> Pubkey {
+        if self.base_mint == pk::WSOL_MINT() { self.quote_mint } else { self.base_mint }
+    }
+
     pub fn parse(data: &[u8]) -> Option<Self> {
         if data.len() < 8 || data[..8] != POOL_DISC {
             return None;
@@ -224,34 +235,41 @@ fn close_account(account: &Pubkey, owner: &Pubkey) -> Instruction {
 }
 
 /// Full instruction list for a buy: create base ATA, wrap SOL, buy, unwrap.
-pub fn build_buy(c: &PoolCtx, user: &Pubkey, spend: u64, min_base_out: u64) -> Vec<Instruction> {
+/// None if the pool is not natively supported (see `Pool::native_supported`).
+pub fn build_buy(c: &PoolCtx, user: &Pubkey, spend: u64, min_base_out: u64) -> Option<Vec<Instruction>> {
     let p = &c.pool;
+    if !p.native_supported() {
+        return None;
+    }
     let wsol_ata = pda::ata(user, &p.quote_mint, &c.quote_token_program);
     let mut data = BUY_EXACT_QUOTE_IN_V2.to_vec();
     data.extend_from_slice(&spend.to_le_bytes());
     data.extend_from_slice(&min_base_out.to_le_bytes());
-    vec![
+    Some(vec![
         ix_create_ata_idempotent(user, user, &p.base_mint, &c.base_token_program),
         ix_create_ata_idempotent(user, user, &p.quote_mint, &c.quote_token_program),
         system_transfer(user, &wsol_ata, spend),
         sync_native(&wsol_ata),
         Instruction { program_id: c.program, accounts: v2_accounts(c, user), data },
         close_account(&wsol_ata, user),
-    ]
+    ])
 }
 
 /// Full instruction list for a sell: ensure WSOL ATA, sell, unwrap.
-pub fn build_sell(c: &PoolCtx, user: &Pubkey, base_in: u64, min_quote_out: u64) -> Vec<Instruction> {
+pub fn build_sell(c: &PoolCtx, user: &Pubkey, base_in: u64, min_quote_out: u64) -> Option<Vec<Instruction>> {
     let p = &c.pool;
+    if !p.native_supported() {
+        return None;
+    }
     let wsol_ata = pda::ata(user, &p.quote_mint, &c.quote_token_program);
     let mut data = SELL_V2.to_vec();
     data.extend_from_slice(&base_in.to_le_bytes());
     data.extend_from_slice(&min_quote_out.to_le_bytes());
-    vec![
+    Some(vec![
         ix_create_ata_idempotent(user, user, &p.quote_mint, &c.quote_token_program),
         Instruction { program_id: c.program, accounts: v2_accounts(c, user), data },
         close_account(&wsol_ata, user),
-    ]
+    ])
 }
 
 #[cfg(test)]
@@ -294,12 +312,15 @@ mod tests {
             quote_token_program: pk::TOKEN_PROGRAM(),
             buyback_wallet: Pubkey::new_unique(),
         };
-        let ixs = build_buy(&c, &Pubkey::new_unique(), 5, 6);
+        let ixs = build_buy(&c, &Pubkey::new_unique(), 5, 6).unwrap();
         let swap = &ixs[4];
         assert_eq!(swap.accounts.len(), 17);
         let spec = crate::tables::lookup(mirror_common::types::Venue::PumpSwap, &swap.data, 17).unwrap();
         assert_eq!(spec.name, "buy_exact_quote_in_v2");
         assert_eq!(swap.accounts[spec.base_token_program_idx.unwrap()].pubkey, pk::TOKEN_2022_PROGRAM());
-        assert_eq!(build_sell(&c, &Pubkey::new_unique(), 1, 1)[1].data.len(), 24);
+        assert_eq!(build_sell(&c, &Pubkey::new_unique(), 1, 1).unwrap()[1].data.len(), 24);
+        let mut inv = c.clone();
+        std::mem::swap(&mut inv.pool.base_mint, &mut inv.pool.quote_mint);
+        assert!(build_buy(&inv, &Pubkey::new_unique(), 5, 6).is_none());
     }
 }

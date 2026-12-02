@@ -10,7 +10,7 @@ fn fixtures() -> Vec<(String, String, serde_json::Value)> {
     let mut out = Vec::new();
     for dir in std::fs::read_dir(&root).unwrap() {
         let dir = dir.unwrap().path();
-        if !dir.is_dir() {
+        if !dir.is_dir() || dir.ends_with("accounts") {
             continue;
         }
         let venue = dir.file_name().unwrap().to_string_lossy().to_string();
