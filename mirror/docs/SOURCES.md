@@ -85,8 +85,46 @@ Files are saved in `idl/pump/`. Source: `raw.githubusercontent.com/pump-fun/pump
 - Triton: https://www.triton.one/products/streaming, https://rpcfast.com/blog/triton-one-alternatives-solana
 - Surfpool and LiteSVM: https://docs.chainstack.com/docs/solana-surfpool, https://docs.chainstack.com/docs/solana-litesvm-testing, https://solana.com/docs/tools/surfpool/rpc/overview
 
-## Still open (blocked by this session's network)
-- Find out what the slot-474,715,515 Pump curve upgrade changed (diff against the SDK or fresh transactions).
-- Read the Raydium LaunchLab changelogs and program-addresses page in full.
-- Jupiter v6 program ID; Jito tip-account retrieval; the API key requirement for Swap v2.
-- Region RTT probe (`scripts/region_probe`). This has to run from the candidate servers themselves anyway.
+## Build-out findings (2026-12-02, network granted)
+
+### Pump.fun: the IDL now in `idl/pump/` is from `@pump-fun/pump-sdk@4.3.1` (published 2026-10-22)
+The previous public-docs IDL was stale. The SDK-embedded IDL explains the slot-474,715,515 upgrade:
+- **New instruction families:**
+  - `buy_v2` / `buy_exact_quote_in_v2` (27 accounts) and `sell_v2` (26).
+  - `buy_v3` / `buy_exact_quote_in_v3` / `sell_v3` (17 accounts).
+  - All take `base_mint`, `quote_mint`, `base_token_program` and `quote_token_program`, i.e. the curve is now quote-mint generic.
+- **SOL curves:** the curve stores `quote_mint = Pubkey::default()`, which we normalise to WSOL. In 5 real v3 txs the user's WSOL ATA had 0 lamports before and after, so it does not need to exist. The buyback fee recipient is one of the 8 listed wallets itself. `partial_fill` is sent as `0`.
+- **v3 has no cashback support.** Cashback coins go through the Jupiter fallback.
+- **New coins use Token-2022.** We take the base token program from the instruction or the mint owner, never assume.
+- **Fees:**
+  - From `FeeConfig` (PDA `["fee_config", trading_program]` under the fee program), with tiers chosen by market cap = vqr × supply / vtr. Supply is 1e15 unless mayhem mode.
+  - Creator fee only when creator ≠ default. A per-curve `creator_fee_bps` overrides it when `creator_fee_configurable`.
+- **Cross-check:** fixture tests compare our meta-derived token amount with pump's own self-CPI `TradeEvent` (instruction prefix `e445a52e51cb9a1d`). They match exactly.
+- **PumpSwap v2 (17 accounts):**
+  - Used for non-cashback pools.
+  - The buyback recipient is passed as `ATA(buyback_wallet, quote_mint)`.
+  - Pricing reserve = pool quote account + `pool.virtual_quote_reserves` (i128). Accrued `protocol_fees` + `creator_fees` are not withdrawable.
+
+### Fixtures (`fixtures/<venue>/`, 12 successful mainnet txs each, slot ~476.74M)
+Fetched with `scripts/fetch_fixtures.py`. These are raw program activity, so they include bots, arbs and non-SOL pairs. Results:
+- 64 of 96 decode as SOL trades. Every venue is covered: CPMM 2, others 6–12.
+- The rest are, correctly, non-SOL pairs (USDC, xStocks, ANTB), token-to-token routes, multi-swap arbs with no net change, or dust bots whose tokens go to a different owner than the fee payer.
+- The raw (pre-execution) decoder agrees with the meta decoder on all 36 top-level single-direction trades.
+- **Observed:** leaders sometimes use **non-ATA token accounts** (temporary WSOL accounts, custom base accounts). The raw decoder therefore resolves token accounts through LeaderState and returns nothing when it cannot tell the direction (it waits for meta).
+
+### Other verified values
+- Jupiter v6 program `JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4`: ONCHAIN executable.
+- Memo programs `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr` (owner BPFLoader2) and `Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo` (owner BPFLoader1): ONCHAIN executable. These are used only to recognise "plumbing" programs.
+- Helius Sender tip accounts (10) are from https://www.helius.dev/docs/sending-transactions/sender. Every Sender tx must carry a tip transfer to one of them **and** a compute-unit-price instruction.
+- **Helius endpoints, from the docs (not reachable from this sandbox, so to be tested on the server):**
+  - Sender: `https://beta.helius-rpc.com/fast?api-key=` (WSS on the same path). `swqos_only=true` and `mev-protect=true` are query flags.
+  - `preconfSubscribe` and `preprocessedSubscribe`: `wss://beta.helius-rpc.com/?api-key=`, binary frames. Layouts are in `crates/signal`.
+  - LaserStream: `https://laserstream-mainnet-ewr.helius-rpc.com`. EWR is the closest to US East; other regions are pitt, slc, lax, lon, ams, fra, tyo, sgp.
+- **Solana transaction format v1 (SIMD-0385)** exists alongside legacy and v0. Parsing uses `agave-transaction-view` 10.1.0, which handles all three.
+
+## Still open
+- Raydium LaunchLab changelogs (2026-08-17 / 09-09) not yet read in full; LaunchLab executes via the Jupiter fallback until then.
+- Jito tip-account retrieval and BAM endpoints; Jito sender is off by default.
+- Jupiter Swap v2 API key requirement: the config reads `JUPITER_API_KEY` from the environment if set.
+- Native builders must be checked with `simulateTransaction` (sigVerify false, real funded signer) on the server before first use. The startup self-test does this and pauses a venue on failure.
+- Region RTT probe (`scripts/region_probe`): must run from the candidate servers.
