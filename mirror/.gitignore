@@ -1,0 +1,22 @@
+# build
+/target/
+**/*.rs.bk
+
+# secrets — never commit keys, env files or credentials
+.env
+.env.*
+!.env.example
+*.key
+*keypair*.json
+id.json
+secrets/
+credentials/
+*.pem
+
+# runtime data
+/data/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.log

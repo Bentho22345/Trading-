@@ -1,0 +1,17 @@
+[package]
+name = "mirror-venues"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+mirror-common.workspace = true
+solana-sdk.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+rand.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+proptest.workspace = true
+bs58.workspace = true
