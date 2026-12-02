@@ -363,3 +363,132 @@ mod tests {
         assert_eq!(ix_sell_v3(&ctx, &u, 1, 2).data.len(), 24);
     }
 }
+
+// ---------------------------------------------------------------------------
+// TradeEvent (emitted by self-CPI). Layout: idl/pump/pump.json `TradeEvent`.
+// Used to seed curve state from the leader's own executed tx, so a leader's
+// first buy of a fresh coin can be copied natively before the curve
+// account's stream update arrives.
+
+pub const TRADE_EVENT_DISC: [u8; 8] = [189, 219, 127, 211, 78, 230, 97, 238];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TradeEventData {
+    pub mint: Pubkey,
+    pub sol_amount: u64,
+    pub token_amount: u64,
+    pub is_buy: bool,
+    pub user: Pubkey,
+    pub virtual_sol_reserves: u64,
+    pub virtual_token_reserves: u64,
+    pub real_sol_reserves: u64,
+    pub real_token_reserves: u64,
+    pub fee_bps: u64,
+    pub fee: u64,
+    pub creator: Pubkey,
+    pub creator_fee_bps: u64,
+    pub creator_fee: u64,
+    pub ix_name: String,
+    pub mayhem_mode: bool,
+    pub cashback_fee_bps: u64,
+    pub cashback: u64,
+    pub buyback_fee_bps: u64,
+    pub buyback_fee: u64,
+    /// `None` when the event predates the quote-mint fields.
+    pub quote_mint: Option<Pubkey>,
+    pub virtual_quote_reserves: Option<u64>,
+    pub real_quote_reserves: Option<u64>,
+}
+
+impl TradeEventData {
+    /// `data` = full CPI instruction data (8-byte anchor prefix + event).
+    pub fn parse(data: &[u8]) -> Option<Self> {
+        if data.len() < 16 || data[..8] != ANCHOR_EVENT_IX || data[8..16] != TRADE_EVENT_DISC {
+            return None;
+        }
+        let mut r = Reader::new(data, 16);
+        let mint = r.pubkey()?;
+        let sol_amount = r.u64()?;
+        let token_amount = r.u64()?;
+        let is_buy = r.bool()?;
+        let user = r.pubkey()?;
+        let _timestamp = r.u64()?;
+        let virtual_sol_reserves = r.u64()?;
+        let virtual_token_reserves = r.u64()?;
+        let real_sol_reserves = r.u64()?;
+        let real_token_reserves = r.u64()?;
+        let _fee_recipient = r.pubkey()?;
+        let fee_bps = r.u64()?;
+        let fee = r.u64()?;
+        let creator = r.pubkey()?;
+        let creator_fee_bps = r.u64()?;
+        let creator_fee = r.u64()?;
+        let mut e = TradeEventData {
+            mint, sol_amount, token_amount, is_buy, user, virtual_sol_reserves, virtual_token_reserves,
+            real_sol_reserves, real_token_reserves, fee_bps, fee, creator, creator_fee_bps, creator_fee,
+            ix_name: String::new(), mayhem_mode: false, cashback_fee_bps: 0, cashback: 0, buyback_fee_bps: 0, buyback_fee: 0,
+            quote_mint: None, virtual_quote_reserves: None, real_quote_reserves: None,
+        };
+        // Newer fields: parse what is there; stop cleanly at EOF.
+        let rest = (|| -> Option<()> {
+            let _track_volume = r.bool()?;
+            let _unclaimed = r.u64()?;
+            let _claimed = r.u64()?;
+            let _cur_vol = r.u64()?;
+            let _last_update = r.u64()?;
+            let n = r.u32()? as usize;
+            e.ix_name = String::from_utf8_lossy(r.take(n)?).into_owned();
+            e.mayhem_mode = r.bool()?;
+            e.cashback_fee_bps = r.u64()?;
+            e.cashback = r.u64()?;
+            e.buyback_fee_bps = r.u64()?;
+            e.buyback_fee = r.u64()?;
+            let holders = r.u32()? as usize;
+            r.take(holders.checked_mul(34)?)?; // Shareholder { address, share_bps: u16 }
+            e.quote_mint = Some(r.pubkey()?);
+            let _quote_amount = r.u64()?;
+            e.virtual_quote_reserves = Some(r.u64()?);
+            e.real_quote_reserves = Some(r.u64()?);
+            Some(())
+        })();
+        let _ = rest;
+        Some(e)
+    }
+
+    /// Curve state right after this trade, if the event carries enough to
+    /// price the next trade safely. Mayhem coins (supply-dependent fees) and
+    /// possible cashback coins are not seeded: they go through the stream.
+    pub fn seed_curve(&self) -> Option<BondingCurve> {
+        let quote_mint = self.quote_mint?;
+        if self.mayhem_mode || self.cashback_fee_bps > 0 {
+            return None;
+        }
+        let vq = self.virtual_quote_reserves.filter(|v| *v > 0).unwrap_or(self.virtual_sol_reserves);
+        let rq = self.real_quote_reserves.unwrap_or(self.real_sol_reserves);
+        if self.virtual_token_reserves == 0 || vq == 0 {
+            return None;
+        }
+        Some(BondingCurve {
+            virtual_token_reserves: self.virtual_token_reserves,
+            virtual_quote_reserves: vq,
+            real_token_reserves: self.real_token_reserves,
+            real_quote_reserves: rq,
+            token_total_supply: DEFAULT_SUPPLY,
+            complete: self.real_token_reserves == 0,
+            creator: self.creator,
+            is_mayhem_mode: false,
+            is_cashback_coin: false,
+            quote_mint_raw: if quote_mint == pk::WSOL_MINT() { Pubkey::default() } else { quote_mint },
+            creator_fee_bps: self.creator_fee_bps,
+        })
+    }
+}
+
+/// All pump TradeEvents in an executed tx (inner instructions).
+pub fn trade_events(tx: &mirror_common::tx::TxView, program: &Pubkey) -> Vec<TradeEventData> {
+    tx.all_instructions()
+        .into_iter()
+        .filter(|(ix, _)| tx.key(ix.program_idx) == Some(program))
+        .filter_map(|(ix, _)| TradeEventData::parse(&ix.data))
+        .collect()
+}

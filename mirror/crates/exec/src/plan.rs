@@ -57,6 +57,10 @@ pub enum PlanError {
     NoState(String),
     ZeroOut,
     Jupiter(String),
+    /// Mayhem-mode coin: never traded, by any route (operator decision
+    /// 2026-12-02; some mayhem trades break constant-product pricing, see
+    /// venues/tests/trade_event.rs).
+    Mayhem,
 }
 
 pub struct Planner {
@@ -84,6 +88,9 @@ impl Planner {
         let c = &entry.curve;
         if c.complete {
             return Err(PlanError::NotNative("curve complete (migrated)".into()));
+        }
+        if c.is_mayhem_mode {
+            return Err(PlanError::Mayhem);
         }
         if c.is_cashback_coin {
             return Err(PlanError::NotNative("cashback coin (v3 unsupported)".into()));
@@ -125,6 +132,9 @@ impl Planner {
 
     fn plan_pumpswap(&self, cfg: &ExecCfg, side: Side, mint: &Pubkey, pool_addr: &Pubkey, token_program: &Pubkey, amount_in: u64) -> Result<ExecPlan, PlanError> {
         let e = self.state.pools.amm.get(pool_addr).map(|e| e.clone()).ok_or_else(|| PlanError::NoState("pumpswap pool not in state".into()))?;
+        if e.pool.is_mayhem_mode {
+            return Err(PlanError::Mayhem);
+        }
         if !e.pool.native_supported() {
             return Err(PlanError::NotNative("inverted or cashback pool".into()));
         }
@@ -226,5 +236,9 @@ mod tests {
         assert!(sell.expected_out < 100_000_000);
         assert!(matches!(p.plan_native(&cfg, Side::Buy, Venue::RaydiumCpmm, &mint, &mint, &mint, 1), Err(PlanError::NotNative(_))));
         assert!(matches!(p.plan_native(&cfg, Side::Buy, Venue::PumpCurve, &Pubkey::new_unique(), &mint, &mint, 1), Err(PlanError::NoState(_))));
+        // mayhem curve → refused outright
+        let addr = mirror_venues::pda::pump_bonding_curve(&p.progs.pump_curve, &mint);
+        p.state.pools.curves.get_mut(&addr).unwrap().curve.is_mayhem_mode = true;
+        assert_eq!(p.plan_native(&cfg, Side::Buy, Venue::PumpCurve, &mint, &Pubkey::default(), &pk::TOKEN_2022_PROGRAM(), 1_000_000).unwrap_err(), PlanError::Mayhem);
     }
 }
