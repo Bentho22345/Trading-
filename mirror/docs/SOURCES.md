@@ -8,7 +8,9 @@ This session's network blocks direct page fetches (docs.raydium.io, helius.dev, 
 Status values used below:
 - **S1:** confirmed by an official source, seen through a search snippet.
 - **S2:** confirmed by at least two independent secondary sources (Bitquery, Helius parsed-data, Solana Tracker, crates).
-- **ONCHAIN:** account fetched and seen to be executable. **No entry has reached this yet.** Every program ID still needs the on-chain check before any decoder or builder ships (Phase 1, task 1).
+- **ONCHAIN:** account fetched from `api.mainnet-beta.solana.com` on 2026-12-02 (cluster slot 476,737,678) and seen to be executable, owned by `BPFLoaderUpgradeab1e11111111111111111111111`.
+
+**Update (same day):** network access was granted, and all 8 venue program IDs plus the Pump fee program are now **ONCHAIN**-verified. The "Last upgrade slot" column is the baseline for the venue version guard.
 
 Until a row reaches ONCHAIN, code must load these values from config, not from constants, and startup must check them on-chain (`getAccountInfo` → `executable == true`, owner = an upgradeable BPF loader). Startup must also record the program-data slot for the venue version guard (§5.2).
 
@@ -18,18 +20,32 @@ Until a row reaches ONCHAIN, code must load these values from config, not from c
 
 | Venue | Program ID | Status | Sources |
 |---|---|---|---|
-| Pump.fun bonding curve | `6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P` | S1 + S2 | pump-public-docs (via DocSearch/DeepWiki), Helius parsed-data, `pumpfun` crate |
-| PumpSwap AMM | `pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA` | S1 + S2 | pump-public-docs (DeepWiki), Solana Tracker, Bitquery, `carbon-pump-swap-decoder` |
-| Pump fee program | `TODO_VERIFY` | **unverified** | A 2026 upgrade added `fee_config` and `fee_program` accounts to buy/sell. No source showed the address. |
-| Raydium LaunchLab | `LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj` | S2 (official page not readable) | Helius parsed-data, Bitquery, devrels.xyz, `raydium-launchlab-sdk`. Chainstack labels it wrongly as AMM v4. |
-| Raydium CPMM | `CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C` | S1 | docs.raydium.io/reference/program-addresses (snippet) |
-| Raydium AMM v4 | `675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8` | S1 | docs.raydium.io/reference/program-addresses (snippet). The Raydium IDL page mislabels it under LaunchLab, so treat the program-addresses page as canonical. |
-| Meteora DBC | `dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN` | S1 | Meteora TS SDK reference, MeteoraAg/dynamic-bonding-curve repo |
-| Meteora DAMM v2 (`cp_amm`) | `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG` | S1 + S2 | Meteora docs, Bitquery |
-| Meteora DAMM v1 | `Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB` | S2 | Search results (DBC pools can graduate to v1 too) |
+| Pump.fun bonding curve | `6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P` | **ONCHAIN** · last upgrade slot 474,715,515 (about 9 days ago!) | pump-public-docs (via DocSearch/DeepWiki), Helius parsed-data, `pumpfun` crate |
+| PumpSwap AMM | `pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA` | **ONCHAIN** · last upgrade slot 471,854,493 | pump-public-docs (DeepWiki), Solana Tracker, Bitquery, `carbon-pump-swap-decoder` |
+| Pump fee program | `pfeeUxB6jkeY1Hxd7CsFCAjcbHA9rWtchMGdZ6VojVZ` | **ONCHAIN** | Fixed address in the official `pump.json` / `pump_amm.json` IDLs (`idl/pump/`) |
+| Raydium LaunchLab | `LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj` | **ONCHAIN** · last upgrade slot 446,221,802 | Helius parsed-data, Bitquery, devrels.xyz, `raydium-launchlab-sdk`. Chainstack labels it wrongly as AMM v4. |
+| Raydium CPMM | `CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C` | **ONCHAIN** · last upgrade slot 463,522,946 | docs.raydium.io/reference/program-addresses (snippet) |
+| Raydium AMM v4 | `675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8` | **ONCHAIN** · last upgrade slot 445,763,204 | docs.raydium.io/reference/program-addresses (snippet). The Raydium IDL page mislabels it under LaunchLab, so treat the program-addresses page as canonical. |
+| Meteora DBC | `dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN` | **ONCHAIN** · last upgrade slot 457,502,600 | Meteora TS SDK reference, MeteoraAg/dynamic-bonding-curve repo |
+| Meteora DAMM v2 (`cp_amm`) | `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG` | **ONCHAIN** · last upgrade slot 457,080,014 | Meteora docs, Bitquery |
+| Meteora DAMM v1 | `Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB` | **ONCHAIN** · last upgrade slot 468,782,174 | Search results (DBC pools can graduate to v1 too) |
 | Jupiter aggregator v6 | `TODO_VERIFY` | not checked yet | — |
 | Jito tip accounts (8) | `TODO_VERIFY` | not checked yet | Fetch at runtime from the block engine `getTipAccounts`; never hardcode |
 | Terminal routers (Axiom, GMGN, Photon, BullX, Trojan, BonkBot) | `TODO_VERIFY` | not checked yet | Must be derived from real fixture transactions in Phase 2 |
+
+## Pump.fun account layout (official IDL + breaking-change doc, fetched 2026-12-02)
+Files are saved in `idl/pump/`. Source: `raw.githubusercontent.com/pump-fun/pump-public-docs/main/idl/` and `.../docs/BREAKING_FEE_RECIPIENT.md`.
+- **Curve:**
+  - `buy` (disc `[102,6,61,18,1,218,235,234]`) and `buy_exact_sol_in` (`[56,252,116,8,158,223,205,95]`): 16 named accounts in the IDL, ending `... global_volume_accumulator, user_volume_accumulator, fee_config, fee_program`.
+  - `sell` (`[51,230,133,164,1,127,131,173]`): 14 named accounts.
+- **AMM:**
+  - `buy` (same discriminator as the curve buy) and `buy_exact_quote_in` (`[198,46,21,82,180,217,232,112]`): 23 named accounts.
+  - `sell`: 21 named accounts.
+- **The IDL lags the live program.** The 2026-04-28 upgrade requires trailing accounts the IDL doesn't list:
+  - Curve: `bonding_curve_v2`, then one of the 8 new fee recipients (mutable). Buy = 18 accounts. Sell = 16 (17 for cashback coins).
+  - AMM: `pool_v2`, then a fee recipient (readonly), then that recipient's quote-mint ATA (mutable). Buy = 26 or 27. Sell = 24 (26 for cashback coins).
+  - The 8 fee recipients are listed in `idl/pump/BREAKING_FEE_RECIPIENT.md`.
+- **The curve was upgraded again at slot 474,715,515 (about 9 days ago), with no public note found yet.** Decoders must be built from real recent mainnet transactions (fixtures), not from the IDL alone. Reference SDKs: `@pump-fun/pump-sdk` and `@pump-fun/pump-swap-sdk` (versions at the time of the change: 1.33.0 and 1.15.0; check for newer).
 
 ## Protocol changes that affect us (newer than the spec, or contradicting it)
 
@@ -70,8 +86,7 @@ Until a row reaches ONCHAIN, code must load these values from config, not from c
 - Surfpool and LiteSVM: https://docs.chainstack.com/docs/solana-surfpool, https://docs.chainstack.com/docs/solana-litesvm-testing, https://solana.com/docs/tools/surfpool/rpc/overview
 
 ## Still open (blocked by this session's network)
-- On-chain executable check for every program ID above.
-- Read the pump-public-docs IDLs (curve, AMM, fee program) and the 2026 breaking-change notes in full.
+- Find out what the slot-474,715,515 Pump curve upgrade changed (diff against the SDK or fresh transactions).
 - Read the Raydium LaunchLab changelogs and program-addresses page in full.
 - Jupiter v6 program ID; Jito tip-account retrieval; the API key requirement for Swap v2.
 - Region RTT probe (`scripts/region_probe`). This has to run from the candidate servers themselves anyway.
