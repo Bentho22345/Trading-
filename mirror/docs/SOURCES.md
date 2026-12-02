@@ -1,0 +1,77 @@
+# SOURCES — verification log
+
+**Checked:** 2026-12-02 (Phase 0)
+
+## How this was checked, and its limits
+This session's network blocks direct page fetches (docs.raydium.io, helius.dev, deepwiki.com and docs.solanatracker.io all failed DNS) and Solana RPC (`api.mainnet-beta.solana.com` was refused by the proxy). That left web search over official docs, plus several independent secondary sources to cross-check.
+
+Status values used below:
+- **S1:** confirmed by an official source, seen through a search snippet.
+- **S2:** confirmed by at least two independent secondary sources (Bitquery, Helius parsed-data, Solana Tracker, crates).
+- **ONCHAIN:** account fetched and seen to be executable. **No entry has reached this yet.** Every program ID still needs the on-chain check before any decoder or builder ships (Phase 1, task 1).
+
+Until a row reaches ONCHAIN, code must load these values from config, not from constants, and startup must check them on-chain (`getAccountInfo` → `executable == true`, owner = an upgradeable BPF loader). Startup must also record the program-data slot for the venue version guard (§5.2).
+
+---
+
+## Program IDs
+
+| Venue | Program ID | Status | Sources |
+|---|---|---|---|
+| Pump.fun bonding curve | `6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P` | S1 + S2 | pump-public-docs (via DocSearch/DeepWiki), Helius parsed-data, `pumpfun` crate |
+| PumpSwap AMM | `pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA` | S1 + S2 | pump-public-docs (DeepWiki), Solana Tracker, Bitquery, `carbon-pump-swap-decoder` |
+| Pump fee program | `TODO_VERIFY` | **unverified** | A 2026 upgrade added `fee_config` and `fee_program` accounts to buy/sell. No source showed the address. |
+| Raydium LaunchLab | `LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj` | S2 (official page not readable) | Helius parsed-data, Bitquery, devrels.xyz, `raydium-launchlab-sdk`. Chainstack labels it wrongly as AMM v4. |
+| Raydium CPMM | `CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C` | S1 | docs.raydium.io/reference/program-addresses (snippet) |
+| Raydium AMM v4 | `675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8` | S1 | docs.raydium.io/reference/program-addresses (snippet). The Raydium IDL page mislabels it under LaunchLab, so treat the program-addresses page as canonical. |
+| Meteora DBC | `dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN` | S1 | Meteora TS SDK reference, MeteoraAg/dynamic-bonding-curve repo |
+| Meteora DAMM v2 (`cp_amm`) | `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG` | S1 + S2 | Meteora docs, Bitquery |
+| Meteora DAMM v1 | `Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB` | S2 | Search results (DBC pools can graduate to v1 too) |
+| Jupiter aggregator v6 | `TODO_VERIFY` | not checked yet | — |
+| Jito tip accounts (8) | `TODO_VERIFY` | not checked yet | Fetch at runtime from the block engine `getTipAccounts`; never hardcode |
+| Terminal routers (Axiom, GMGN, Photon, BullX, Trojan, BonkBot) | `TODO_VERIFY` | not checked yet | Must be derived from real fixture transactions in Phase 2 |
+
+## Protocol changes that affect us (newer than the spec, or contradicting it)
+
+1. **Pump.fun has been upgraded several times in 2026.**
+   - Buy and sell now take trailing `fee_config` and `fee_program` accounts (community index report: buy idx 14/15, sell idx 12/13).
+   - The 2026-04-28 upgrade added a mutable fee-recipient account (one of 8) after `bonding-curve-v2`. Bonding-curve buy now takes about 18 accounts.
+   - A "cashback" upgrade introduced Custom:6024 overflow errors for stale builders.
+   - The PumpSwap buy account count is disputed (26 vs 27, pump-public-docs issue #40).
+   - Buy and sell discriminators are the same on the curve and the AMM, so **always classify by program ID**.
+   - Creator fees: on the curve, a `creator_vault` PDA (seed `"creator-vault"` + creator); after migration, an AMM `coin_creator` vault.
+   - **Action:** pull the IDL from `github.com/pump-fun/pump-public-docs/idl` and the official SDK before writing the decoder or builder. The version guard is essential here.
+2. **Raydium LaunchLab:** changelog entries dated 2026-08-17 ("CPMM-only platform config", meaning graduations go to CPMM) and 2026-09-09 ("Anchor 1 and excess lamports"). Contents not read yet, because the page was blocked. **Action:** read both before writing the LaunchLab builder.
+3. **Meteora:** a DAMM v2 update added `Swap2`, `EvtSwap2` and a rate limiter (now live). A DBC update adds a minimum base fee and error surplus (announced as coming soon). The decoder must handle both `Swap` and `Swap2`.
+4. **Jupiter:** Swap API v2 at `https://api.jup.ag/swap/v2` is confirmed, and it merges Ultra and Metis (March 2026 changelog). For us, `GET /swap/v2/build` returns raw instructions with no Jupiter fee, which is the right fallback path. `/order` + `/execute` is the managed path. Default `slippageBps` is 50. The `userPublicKey` → `taker` rename is unconfirmed. The old Ultra and Metis APIs still respond but are no longer maintained.
+5. **Jito:** ShredStream shut down on 2026-09-05 (confirmed), and Jito points users to DoubleZero Edge. BAM has been the primary block-assembly path since September 2025. BAM Direct Bundle Ingest is whitelist-only. The minimum bundle tip is still reported as 1,000 lamports (secondary sources only).
+6. **Helius products:**
+   - LaserStream mainnet needs **Business ($499/mo) or Professional ($999/mo)** (plan page effective 2026-04-07). It is metered at 2 credits per 0.1 MB.
+   - Since then, all Helius WebSockets run on LaserStream. Enhanced WS (`transactionSubscribe`) is available on **Developer ($49/mo)**.
+   - `preprocessedSubscribe` (decoded pre-execution transactions, about 8 ms ahead of processed) is public beta on **all paid plans**, at 0.1 credit per message. It carries no execution status, so it is speculative-mode only.
+   - `preconfSubscribe` (Helius + BAM preconfirmations): endpoint `wss://beta.helius-rpc.com`, 10 credits per message, with a 300-credit minimum per slot that delivers anything. The stream has gaps; handle slots with no messages.
+   - Raw shreds (UDP): **$1,000/mo per IP** ($800 on Professional). Region is auto-detected.
+   - Sender: **Sender Max minimum tip 0.001 SOL; SWQOS-only minimum 0.000005 SOL** (matches the spec). Tips under 0.001 on Max go out best-effort over fewer paths.
+7. **DoubleZero Edge:** a paid multicast shred feed, billed in USDC **per device per epoch (about 2 days): $30 / $60 / $100 by city tier** (figures stated as valid through May 2026, so recheck). DoubleZero claims p95 28 ms ahead of ShredStream and a 70%+ leader-shred lead (vendor claims). About 59% of stake is on its fiber.
+8. **Triton:** usage-based (prepaid deposit around $125), with shreds ("Deshred") billed separately. Riptide (August 2026) is a faster path into Dragon's Mouth at the same price. No public rate card.
+9. **Testing tooling:** Surfpool (now under solana-foundation/surfpool) does a lazy mainnet fork on top of LiteSVM. Anchor 1.0 (April 2026) makes Surfpool and LiteSVM the defaults. Versions seen: Surfpool 1.1.2, LiteSVM 0.11.0 (April 2026). Surfpool has no MEV or contention simulation.
+
+## Source URLs
+- Jito ShredStream docs: https://docs.jito.wtf/lowlatencytxnfeed/
+- ShredStream shutdown coverage: https://orbitflare.com/blog/developers/jito-shredstream-shutdown-migration-guide, https://triport.io/compare/solana-shredstream-providers, https://rpcedge.com/blog/shredstream-alternatives
+- DoubleZero: https://solanacompass.com/news/doublezero-removes-unauthorized-shred-retransmitters-claims-70-plus-lead-over-all-competitors, https://www.theblock.co/post/397715/doublezero-rolls-out-edge-a-low-latency-onchain-data-delivery-service-on-its-global-fiber-depin-infrastructure
+- Helius: https://www.helius.dev/docs/data-streaming, https://www.helius.dev/docs/pre-confirmations/preconf-subscribe, https://www.helius.dev/docs/shred-delivery/raw-shreds, https://www.helius.dev/docs/billing/plans, https://www.helius.dev/docs/billing/credits, https://www.helius.dev/docs/sending-transactions/sender-max, https://www.helius.dev/docs/sending-transactions/sender-swqos-only, https://www.helius.dev/blog/laserstream-websockets
+- Pump.fun: https://github.com/pump-fun/pump-public-docs (IDL folder), https://github.com/pump-fun/pump-public-docs/issues/40, https://t.me/s/pump_tech_updates, https://www.helius.dev/parsed-data/pump-fun/program, https://www.helius.dev/parsed-data/pump-fun/amm
+- Raydium: https://docs.raydium.io/reference/program-addresses, https://docs.raydium.io/reference/changelog/2026-08-17-launchlab-cpmm-only-platform-config, https://docs.raydium.io/reference/changelog/2026-09-09-launchlab-anchor-1-and-excess-lamports, https://www.helius.dev/parsed-data/raydium/launchlab, https://docs.bitquery.io/docs/blockchain/Solana/launchpad-raydium/
+- Meteora: https://docs.meteora.ag/developer-guides/dbc, https://github.com/MeteoraAg/dynamic-bonding-curve, https://t.me/s/meteora_dev, https://docs.bitquery.io/docs/blockchain/Solana/Meteora-DAMM-v2-API/
+- Jupiter: https://developers.jup.ag/changelog/2026-03, https://dev.jup.ag/docs/swap/v2/migration.md
+- Jito BAM and tips: https://solanacompass.com/news/jito-announces-bam-direct-bundle-ingest-routing-solana-bundles-past-the-block-engines-50ms-hop, https://chainstack.com/jito-explained-bundles-tips-mev-solana/
+- Triton: https://www.triton.one/products/streaming, https://rpcfast.com/blog/triton-one-alternatives-solana
+- Surfpool and LiteSVM: https://docs.chainstack.com/docs/solana-surfpool, https://docs.chainstack.com/docs/solana-litesvm-testing, https://solana.com/docs/tools/surfpool/rpc/overview
+
+## Still open (blocked by this session's network)
+- On-chain executable check for every program ID above.
+- Read the pump-public-docs IDLs (curve, AMM, fee program) and the 2026 breaking-change notes in full.
+- Read the Raydium LaunchLab changelogs and program-addresses page in full.
+- Jupiter v6 program ID; Jito tip-account retrieval; the API key requirement for Swap v2.
+- Region RTT probe (`scripts/region_probe`). This has to run from the candidate servers themselves anyway.
