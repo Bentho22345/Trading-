@@ -5,3 +5,9 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+mirror-common.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
