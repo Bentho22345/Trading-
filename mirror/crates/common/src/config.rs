@@ -279,6 +279,16 @@ pub struct ExecCfg {
     /// Jupiter Swap API v2 fallback for venues without a native builder.
     pub jupiter_fallback: bool,
     pub jupiter_api_key_env: String,
+    /// Helius Sender endpoint (key from feeds.helius_api_key_env is appended).
+    pub helius_sender_url: String,
+    /// Jito JSON-RPC sendTransaction URL. Empty = disabled. Needs its own
+    /// tip (`jito_tip_sol`) in addition to the Sender tip.
+    pub jito_url: String,
+    /// CU limits per route before `cu_margin_pct` (refined by the startup
+    /// simulation self-test).
+    pub cu_limit_pump_curve: u32,
+    pub cu_limit_pumpswap: u32,
+    pub cu_limit_jupiter: u32,
 }
 
 impl Default for ExecCfg {
@@ -302,6 +312,11 @@ impl Default for ExecCfg {
             auto_close_empty_atas: false,
             jupiter_fallback: true,
             jupiter_api_key_env: "JUPITER_API_KEY".into(),
+            helius_sender_url: "https://beta.helius-rpc.com/fast".into(),
+            jito_url: String::new(),
+            cu_limit_pump_curve: 150_000,
+            cu_limit_pumpswap: 200_000,
+            cu_limit_jupiter: 400_000,
         }
     }
 }

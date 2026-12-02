@@ -5,3 +5,20 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+mirror-common.workspace = true
+mirror-venues.workspace = true
+mirror-state.workspace = true
+solana-sdk.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+base64.workspace = true
+bincode.workspace = true
+rand.workspace = true
+parking_lot.workspace = true
+futures.workspace = true
+
+[dev-dependencies]
