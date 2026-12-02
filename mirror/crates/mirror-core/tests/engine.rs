@@ -24,6 +24,7 @@ struct Rec {
     sends: RefCell<Vec<(u64, SignedTx)>>,
     jobs: RefCell<Vec<(u64, JupiterJob)>>,
     watched: RefCell<Vec<Pubkey>>,
+    tracked: RefCell<Vec<(Pubkey, bool)>>,
 }
 
 impl Io for Rec {
@@ -43,6 +44,9 @@ impl Io for Rec {
         self.watched.borrow_mut().extend(a);
     }
     fn request_live(&self, _a: String, _t: String) {}
+    fn track_leader(&self, l: Pubkey, add: bool) {
+        self.tracked.borrow_mut().push((l, add));
+    }
 }
 
 fn fixture(name: &str) -> TxView {
@@ -214,4 +218,32 @@ fn pumpswap_without_pool_state_is_unverified() {
     assert_eq!(skips(&e), vec!["MAYHEM_UNVERIFIED".to_string()]);
     // the pool is now watched, so the next trade can be verified
     assert!(!e.io().watched.borrow().is_empty());
+}
+
+#[test]
+fn add_track_only_then_copy_then_remove_wallet() {
+    let tx = fixture(BUY);
+    let leader = *tx.fee_payer().unwrap();
+    let mut e = engine(Pubkey::new_unique(), cfg(), None, false);
+    let add = |copy: bool| Input::Command(CommandEnvelope { command: Command::AddLeader { name: "beta".into(), address: leader.to_string(), w_mult: 1.0, copy }, actor: "pwa:s".into() });
+    // unknown wallet → ignored entirely
+    e.handle(sig(&tx, SourceKind::Grpc));
+    assert!(fills(&e).is_empty() && skips(&e).is_empty());
+    // track only → detected but not copied
+    e.handle(add(false));
+    assert_eq!(e.io().tracked.borrow().as_slice(), &[(leader, true)]);
+    let tx2 = tx.clone();
+    e.handle(sig(&tx2, SourceKind::Grpc));
+    assert!(fills(&e).is_empty());
+    assert!(e.io().events.borrow().iter().any(|x| matches!(x, BusEvent::Detected { .. })));
+    // copy → next trade copies (fresh signature needed; reuse via a new engine)
+    let mut e = engine(Pubkey::new_unique(), cfg(), None, false);
+    e.handle(add(true));
+    e.handle(sig(&tx, SourceKind::Grpc));
+    assert_eq!(fills(&e).len(), 1);
+    e.handle(Input::Command(CommandEnvelope { command: Command::RemoveLeader { name: "beta".into() }, actor: "pwa:s".into() }));
+    assert!(!e.leaders().iter().any(|l| l.name == "beta"));
+    // bad address rejected
+    e.handle(Input::Command(CommandEnvelope { command: Command::AddLeader { name: "x".into(), address: "notakey".into(), w_mult: 1.0, copy: true }, actor: "pwa:s".into() }));
+    assert!(!e.leaders().iter().any(|l| l.name == "x"));
 }

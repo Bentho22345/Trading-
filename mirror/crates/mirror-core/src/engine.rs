@@ -59,6 +59,8 @@ pub trait Io {
     /// Check the live gate off-thread (DB read) and answer with
     /// `Input::LiveDecision`.
     fn request_live(&self, actor: String, typed: String);
+    /// Add/remove a leader wallet on the transaction + token streams.
+    fn track_leader(&self, leader: Pubkey, add: bool);
 }
 
 #[derive(Debug)]
@@ -916,6 +918,42 @@ impl<I: Io> Engine<I> {
                 m => self.alert(AlertLevel::Warn, "Unknown mode", m.into()),
             },
             Command::SetNotifyLevel { .. } => {} // handled by the Telegram service
+            Command::AddLeader { name, address, w_mult, copy } => {
+                let pk = match Pubkey::from_str(address.trim()) {
+                    Ok(p) => p,
+                    Err(_) => return self.alert(AlertLevel::Warn, "Add wallet rejected", "not a valid address".into()),
+                };
+                if pk == self.me {
+                    return self.alert(AlertLevel::Warn, "Add wallet rejected", "that is the bot's own wallet".into());
+                }
+                if name.trim().is_empty() || self.leaders.values().any(|l| l.name == name && l.pubkey != pk) {
+                    return self.alert(AlertLevel::Warn, "Add wallet rejected", format!("name {name:?} empty or already used"));
+                }
+                let w = if w_mult.is_finite() { w_mult.clamp(0.0, 10.0) } else { 1.0 };
+                self.leaders.insert(pk, Leader { name: name.clone(), pubkey: pk, w_mult: w, paused: !copy });
+                if copy {
+                    self.risk.state.paused_leaders.remove(&pk);
+                } else {
+                    self.risk.state.paused_leaders.insert(pk);
+                }
+                self.state.add_leader(pk);
+                self.io.track_leader(pk, true);
+                audit(&self.io, "add_leader", format!("{name} {pk} w_mult={w} copy={copy}"));
+                self.alert(AlertLevel::Info, if copy { "Wallet added (copying)" } else { "Wallet added (track only)" }, format!("{name} {}", mirror_common::types::short(&pk)));
+            }
+            Command::RemoveLeader { name } => {
+                let Some(pk) = self.leaders.values().find(|l| l.name == name).map(|l| l.pubkey) else {
+                    return self.alert(AlertLevel::Warn, "Unknown leader", name);
+                };
+                // Open lots stay in the book; their exits can still be sold manually.
+                self.leaders.remove(&pk);
+                self.risk.state.paused_leaders.remove(&pk);
+                self.state.remove_leader(&pk);
+                self.io.track_leader(pk, false);
+                audit(&self.io, "remove_leader", format!("{name} {pk}"));
+                let open = self.book.lots().filter(|l| l.leader == pk).count();
+                self.alert(AlertLevel::Info, "Wallet removed", format!("{name}: {open} open lot(s) remain (sell manually)"));
+            }
         }
     }
 
@@ -1029,6 +1067,10 @@ impl<I: Io> Engine<I> {
             uptime_secs: now.saturating_sub(self.started_ns) / 1_000_000_000,
         }));
         self.io.publish(BusEvent::Positions { positions: views });
+    }
+
+    pub fn leaders(&self) -> Vec<Leader> {
+        self.leaders.values().cloned().collect()
     }
 
     pub fn copies_in_flight(&self) -> usize {

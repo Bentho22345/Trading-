@@ -213,6 +213,9 @@ pub enum Command {
     SellLot { lot_id: String, fraction: f64 },
     SetMode { mode: String, confirmation: Option<String> },
     SetNotifyLevel { level: String },
+    /// Start tracking a wallet. `copy = false` → watch only (no trades).
+    AddLeader { name: String, address: String, w_mult: f64, copy: bool },
+    RemoveLeader { name: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
