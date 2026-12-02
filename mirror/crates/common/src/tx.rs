@@ -316,7 +316,7 @@ impl TxView {
         Ok(TxView {
             signature,
             slot,
-            tx_index: None,
+            tx_index: v.get("transactionIndex").and_then(Value::as_u64),
             account_keys: keys,
             num_static_keys: num_static,
             num_required_signatures: h("numRequiredSignatures"),
