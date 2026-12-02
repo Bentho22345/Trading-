@@ -5,3 +5,10 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+mirror-common.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+crossbeam-channel.workspace = true
+tracing.workspace = true
