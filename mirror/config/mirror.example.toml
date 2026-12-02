@@ -1,0 +1,136 @@
+# MIRROR configuration. Copy to config/mirror.toml and edit.
+# Every key is optional: missing keys use the defaults shown here.
+# Sections marked HOT can be changed at runtime (Telegram /set, PWA); each
+# change is written to the audit log and announced on Telegram.
+# Secrets are NEVER put in this file: only the *names* of env vars or
+# systemd credentials that hold them.
+
+[mode]
+run_mode = "shadow"                 # shadow | live  (live also needs a typed confirmation + "GO LIVE" after a passing soak)
+signal_mode = "confirmed_signal"    # confirmed_signal (act on executed leader txs) | speculative (pre-execution; orphan risk)
+orphan_policy = "sell_immediately"  # speculative only: sell_immediately | hold_until_leader_trades_again | hold
+shadow_landing_slots = 1            # shadow fills are priced N slots after the leader
+
+[sizing]                            # HOT
+bankroll_mode = "dynamic"           # dynamic (free SOL + open position cost) | fixed
+fixed_bankroll_sol = 2.0
+reserve_sol = 0.05                  # never spent (fees, rent)
+include_wsol = true                 # count our WSOL as bankroll
+min_trade_sol = 0.005               # copies below this are skipped
+max_trade_sol = 0.25
+max_fee_ratio = 0.03                # skip if fees+tip > 3% of trade
+full_exit_threshold = 0.98          # leader sold >= 98% -> we sell 100%
+leader_dust_ratio = 0.001           # leader left < 0.1% of pre-sell balance -> full exit
+chase_guard = "skip"                # skip | scale_down when our expected price is too far above the leader's
+max_entry_premium_pct = 15.0
+transfer_out_policy = "treat_as_sell"  # leader moves tokens out without selling: treat_as_sell | ignore
+lot_mode = "separate"               # one lot per leader+mint+buy | merged
+
+[risk]                              # HOT
+per_leader_cap_sol = 1.0
+per_mint_cap_sol = 0.5
+max_open_positions = 10
+daily_loss_limit_sol = 0.5          # buys pause when hit; exits keep working
+max_consecutive_failed_tx = 5       # pause buys after N failures in a row
+venue_allowlist = ["pump_curve", "pumpswap", "raydium_launchlab", "meteora_dbc", "meteora_damm_v2", "raydium_cpmm", "raydium_amm_v4", "jupiter_other"]
+mint_blocklist = []
+exits_always_win = true
+max_signal_age_ms = 2000            # never send a buy for a signal older than this
+
+[filters]                           # HOT — all OFF by default (pure copy)
+mode = "alert"                      # alert | block
+mint_authority = false
+freeze_authority = false
+token2022_hooks_and_fees = false
+top10_concentration = false
+top10_max_pct = 50.0
+dev_wallet_share = false
+dev_max_pct = 20.0
+honeypot_sim = false
+
+[exec]                              # HOT
+senders = ["helius_sender_max", "rpc"]   # also: helius_sender_swqos, jito (jito = separate tip; off by default)
+auto_sender_tier = true             # use SWQOS-only when the Sender Max 0.001 SOL tip would break max_fee_ratio
+max_tip_sol = 0.002
+tip_ratio = 0.005
+jito_tip_sol = 0.0
+priority_fee_micro_lamports = 200000
+priority_fee_percentile = 75
+max_priority_fee_micro_lamports = 5000000
+sell_urgency_mult = 1.5
+slippage_buy_bps = 1000
+slippage_sell_bps = 1500
+emergency_sell_slippage_bps = 3000
+cu_margin_pct = 20
+mev_protect = true
+resend_interval_ms = 400
+auto_close_empty_atas = false
+jupiter_fallback = true             # venues without a native builder go through Jupiter Swap API v2 /build
+jupiter_api_key_env = "JUPITER_API_KEY"
+
+[feeds]
+helius_api_key_env = "HELIUS_API_KEY"
+rpc_http = "https://mainnet.helius-rpc.com/"     # off hot path only; key appended from rpc_http_api_key_env
+rpc_http_api_key_env = "HELIUS_API_KEY"
+max_source_slot_lag = 3
+
+# Endpoints below are from the Helius docs (see docs/SOURCES.md). Pick the
+# LaserStream region closest to your server (ewr = Newark).
+[feeds.laserstream]
+endpoint = "https://laserstream-mainnet-ewr.helius-rpc.com"
+enabled = true
+
+[feeds.preconf]
+endpoint = "wss://beta.helius-rpc.com/"
+enabled = false                     # speculative signal; 10 credits/message
+
+[feeds.preprocessed]
+endpoint = "wss://beta.helius-rpc.com/"
+enabled = false                     # speculative signal; 0.1 credit/message
+
+# [feeds.helius_ws]                 # Enhanced WS transactionSubscribe (Developer plan+)
+# endpoint = "wss://mainnet.helius-rpc.com/"
+
+# [feeds.shreds]                    # Tier 3: raw shreds (Helius UDP or DoubleZero Edge multicast)
+# bind = "0.0.0.0:20000"
+# multicast_group = "TODO_VERIFY"   # from your DoubleZero subscription
+# multicast_iface = "TODO_VERIFY"
+# pin_core = 2
+
+[telegram]
+enabled = false
+bot_token_env = "TELEGRAM_BOT_TOKEN"
+allowed_user_id = 0                 # REQUIRED when enabled: your numeric Telegram user id; everyone else is ignored
+chat_id = 0
+notify_level = "all"                # all | trades_only | exits_and_alerts | critical_only
+digest_hour_local = 21
+timezone = "America/New_York"
+max_msgs_per_sec = 1.0
+
+[api]
+enabled = true
+bind = "127.0.0.1:8787"             # localhost or a Tailscale IP; public binds are rejected
+totp_secret_env = "MIRROR_TOTP_SECRET"
+session_hours = 12
+static_dir = "services/web"
+
+[storage]
+sqlite_path = "data/mirror.sqlite"
+
+[telemetry]
+prometheus_bind = "127.0.0.1:9187"
+log_level = "info"
+json_logs = false
+
+[keys]
+source = "none"                     # none (shadow only) | systemd_credential | file (dev only, 0600)
+credential_name = "mirror-hot-wallet"
+file_path = ""
+wallet_pubkey = ""                  # public key of the hot wallet (shadow mode models its state)
+sweep_cold_address = ""             # optional; the ONLY outbound destination ever allowed
+
+[hot_path]
+# pin_core = 3
+racer_ttl_secs = 120
+
+# [programs] — defaults are the on-chain-verified IDs in crates/common/src/ids.rs.

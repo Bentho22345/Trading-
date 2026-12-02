@@ -786,3 +786,23 @@ mod tests {
         assert!(LeadersFile::parse("[[leader]]\nname = \"x\"\naddress = \"bad\"\n").is_err());
     }
 }
+
+#[cfg(test)]
+mod example_tests {
+    use super::*;
+
+    #[test]
+    fn example_config_parses_and_matches_defaults() {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/mirror.example.toml");
+        let c = MirrorConfig::load(&p).unwrap();
+        let d = MirrorConfig::default();
+        assert_eq!(c.sizing, d.sizing);
+        assert_eq!(c.risk, d.risk);
+        assert_eq!(c.exec, d.exec);
+        assert_eq!(c.filters, d.filters);
+        assert_eq!(c.mode.run_mode, RunMode::Shadow);
+        c.validate().unwrap();
+        let l = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/leaders.example.toml");
+        assert!(LeadersFile::load(&l).unwrap().is_empty());
+    }
+}

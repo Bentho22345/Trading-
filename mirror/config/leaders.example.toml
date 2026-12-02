@@ -1,0 +1,10 @@
+# Leaders to mirror. Copy to config/leaders.toml.
+# Use `mirror-scout` to score candidates before adding them.
+# w_mult scales our size for this leader (0..10, default 1.0).
+#
+# [[leader]]
+# name = "alpha"
+# address = "<leader wallet base58>"
+# w_mult = 1.0
+# paused = false
+# notes = ""
