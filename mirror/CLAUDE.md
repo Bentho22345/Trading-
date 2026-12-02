@@ -27,5 +27,11 @@ MIRROR is a self-hosted Solana memecoin copy trader that lives in this `mirror/`
 - Pure copy. Every extra (filters, TP/SL, boosts) is OFF until the user enables it.
 - Exits always win: sells keep mirroring even when buys are paused.
 
+## Decisions (Checkpoint 0, 2026-12-02)
+- Target tier: **Tier 3** (raw shreds + own deshredder, co-located). Built up in phase order: gRPC feed first (Phase 1), shred sources in Phase 5.
+- User location: **US East**. Candidate regions: New York/Newark first, then Frankfurt/Amsterdam as comparison. Confirm with `scripts/region_probe`.
+- Bot/API/dashboard language: **Rust** (Axum + teloxide). PWA frontend is a thin web client.
+- Trading key: **OS secret store** (systemd credentials / keyring). Zeroize in memory; never plaintext `.env`.
+
 ## Status
-- Phase 0 (recon) done 2026-12-02. See `docs/SOURCES.md` and `docs/LATENCY.md`. Waiting at CHECKPOINT 0.
+- Phase 0 (recon) done 2026-12-02; CHECKPOINT 0 answered. Next: Phase 1. Blocker: on-chain + IDL verification needs network access (see docs/SOURCES.md "Still open").
