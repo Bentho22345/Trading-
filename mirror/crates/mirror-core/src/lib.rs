@@ -1,0 +1,5 @@
+//! MIRROR core: the hot-path engine plus process plumbing (keystore, live
+//! gate, runtime wiring). The binary in `main.rs` assembles these.
+pub mod engine;
+pub mod gate;
+pub mod keystore;

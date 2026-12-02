@@ -4,4 +4,39 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "mirror-core"
+path = "src/main.rs"
+
 [dependencies]
+mirror-common.workspace = true
+mirror-venues.workspace = true
+mirror-sizing.workspace = true
+mirror-risk.workspace = true
+mirror-positions.workspace = true
+mirror-state.workspace = true
+mirror-signal.workspace = true
+mirror-exec.workspace = true
+mirror-telemetry.workspace = true
+mirror-storage.workspace = true
+mirror-telegram.workspace = true
+mirror-api.workspace = true
+solana-sdk.workspace = true
+tokio.workspace = true
+crossbeam-channel.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+mimalloc.workspace = true
+core_affinity.workspace = true
+rand.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
