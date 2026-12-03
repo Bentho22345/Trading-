@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""MIRROR pre-commit secret scan.
+
+Blocks a commit if any staged file contains a Solana keypair: 64 bytes whose
+last 32 are the ed25519 public key of the first 32. Checked encodings:
+base58 strings, JSON/byte lists of 64 numbers, and 128-char hex. Because the
+pubkey relation is verified, signatures and hashes (also 64 bytes) do not
+trip it. A lone 32-byte seed is indistinguishable from a public key and a
+seed phrase needs the BIP-39 wordlist, so neither is detected here; the
+runtime refuses both, and .gitignore covers key files.
+
+Usage:
+  scripts/pre-commit            scan staged files (git hook mode)
+  scripts/pre-commit --all      scan every tracked file under the CWD
+  scripts/pre-commit --self-test
+Never prints the matched material, only file and line.
+"""
+import hashlib, re, subprocess, sys
+
+# --- ed25519 public key derivation (RFC 8032 §6 reference) ---
+P = 2**255 - 19
+D = -121665 * pow(121666, P - 2, P) % P
+SQRT_M1 = pow(2, (P - 1) // 4, P)
+
+def _add(a, b):
+    A = (a[1] - a[0]) * (b[1] - b[0]) % P
+    B = (a[1] + a[0]) * (b[1] + b[0]) % P
+    C = 2 * a[3] * b[3] * D % P
+    Dd = 2 * a[2] * b[2] % P
+    E, F, G, H = B - A, Dd - C, Dd + C, B + A
+    return (E * F % P, G * H % P, F * G % P, E * H % P)
+
+def _mul(s, pt):
+    q = (0, 1, 1, 0)
+    while s:
+        if s & 1:
+            q = _add(q, pt)
+        pt = _add(pt, pt)
+        s >>= 1
+    return q
+
+def _recover_x(y, sign):
+    x2 = (y * y - 1) * pow(D * y * y + 1, P - 2, P)
+    x = pow(x2, (P + 3) // 8, P)
+    if (x * x - x2) % P:
+        x = x * SQRT_M1 % P
+    if x & 1 != sign:
+        x = P - x
+    return x
+
+_GY = 4 * pow(5, P - 2, P) % P
+_GX = _recover_x(_GY, 0)
+G = (_GX, _GY, 1, _GX * _GY % P)
+
+def public_key(seed: bytes) -> bytes:
+    h = hashlib.sha512(seed).digest()
+    a = int.from_bytes(h[:32], "little")
+    a &= (1 << 254) - 8
+    a |= 1 << 254
+    pt = _mul(a, G)
+    zi = pow(pt[2], P - 2, P)
+    x, y = pt[0] * zi % P, pt[1] * zi % P
+    return (y | ((x & 1) << 255)).to_bytes(32, "little")
+
+def is_keypair(b: bytes) -> bool:
+    return len(b) == 64 and public_key(b[:32]) == b[32:]
+
+# --- encodings ---
+B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+B58_RE = re.compile(r"[1-9A-HJ-NP-Za-km-z]{80,90}")
+LIST_RE = re.compile(r"\[\s*(?:\d{1,3}\s*,\s*){63}\d{1,3}\s*\]")
+HEX_RE = re.compile(r"\b[0-9a-fA-F]{128}\b")
+
+def b58decode(s: str):
+    n = 0
+    for c in s:
+        n = n * 58 + B58.index(c)
+    raw = n.to_bytes((n.bit_length() + 7) // 8, "big") if n else b""
+    return b"\0" * (len(s) - len(s.lstrip("1"))) + raw
+
+def candidates(text: str):
+    for m in B58_RE.finditer(text):
+        yield m.start(), b58decode(m.group())
+    for m in LIST_RE.finditer(text):
+        nums = [int(x) for x in re.findall(r"\d+", m.group())]
+        if all(n < 256 for n in nums):
+            yield m.start(), bytes(nums)
+    for m in HEX_RE.finditer(text):
+        yield m.start(), bytes.fromhex(m.group())
+
+def scan(text: str):
+    """Yield 1-based line numbers containing a keypair."""
+    for pos, b in candidates(text):
+        if is_keypair(b):
+            yield text.count("\n", 0, pos) + 1
+
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, check=True).stdout
+
+def self_test():
+    seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    pub = public_key(seed)
+    assert pub.hex() == "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", pub.hex()
+    kp = seed + pub
+    n = int.from_bytes(kp, "big"); s = ""
+    while n:
+        n, r = divmod(n, 58); s = B58[r] + s
+    assert b58decode(s) == kp
+    assert list(scan("x\nkey = \"%s\"\n" % s)) == [2]
+    assert list(scan(str(list(kp)))) == [1]
+    assert list(scan(kp.hex())) == [1]
+    sig = hashlib.sha512(b"a").digest()  # 64 bytes, not a keypair
+    assert list(scan(sig.hex())) == [] and list(scan(str(list(sig)))) == []
+    print("pre-commit self-test OK")
+
+def main():
+    if "--self-test" in sys.argv:
+        return self_test()
+    if "--all" in sys.argv:
+        files = [f for f in git("ls-files", "-z").decode().split("\0") if f]
+        read = lambda f: open(f, "rb").read()
+    else:
+        files = [f for f in git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z").decode().split("\0") if f]
+        top = git("rev-parse", "--show-toplevel").decode().strip()
+        read = lambda f: subprocess.run(["git", "-C", top, "show", ":" + f], capture_output=True).stdout
+    bad = []
+    for f in files:
+        try:
+            data = read(f)
+        except OSError:
+            continue
+        if b"\0" in data[:8192]:
+            continue  # binary
+        for line in scan(data.decode("utf-8", "replace")):
+            bad.append(f"{f}:{line}")
+    if bad:
+        print("BLOCKED: possible Solana private key in:", file=sys.stderr)
+        for b in bad:
+            print("  " + b, file=sys.stderr)
+        print("Remove it (and rotate the key if it was ever shared). Content not shown.", file=sys.stderr)
+        sys.exit(1)
+
+if __name__ == "__main__":
+    main()
