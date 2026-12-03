@@ -5,3 +5,11 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+mirror-common.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true

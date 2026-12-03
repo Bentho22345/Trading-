@@ -1806,6 +1806,16 @@ dependencies = [
 [[package]]
 name = "mirror-telegram"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "mirror-common",
+ "parking_lot",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "mirror-telemetry"
