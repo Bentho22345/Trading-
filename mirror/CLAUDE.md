@@ -30,8 +30,11 @@ MIRROR is a self-hosted Solana memecoin copy trader that lives in this `mirror/`
 ## Decisions (Checkpoint 0, 2026-12-02)
 - Target tier: **Tier 3** (raw shreds + own deshredder, co-located). Built up in phase order: gRPC feed first (Phase 1), shred sources in Phase 5.
 - User location: **US East**. Candidate regions: New York/Newark first, then Frankfurt/Amsterdam as comparison. Confirm with `scripts/region_probe`.
-- Bot/API/dashboard language: **Rust** (Axum + teloxide). PWA frontend is a thin web client.
+- Bot/API/dashboard language: **Rust** (Axum; Telegram via the raw Bot API, not teloxide). PWA is static, no npm.
 - Trading key: **OS secret store** (systemd credentials / keyring). Zeroize in memory; never plaintext `.env`.
 
 ## Status
-- Phase 0 (recon) done 2026-12-02; CHECKPOINT 0 answered. Next: Phase 1. Blocker: on-chain + IDL verification needs network access (see docs/SOURCES.md "Still open").
+- 2026-12-03: full build done (all phases, checkpoints 1–6 waived by the user). Shadow mode by default; live is gated by the soak report and typed "GO LIVE".
+- Operator decisions since: mayhem coins ignored entirely; Telegram built with TODO_VERIFY placeholders; Connectors page added.
+- Not built: startup simulateTransaction self-test, Jito tip, FEC recovery, cold sweep, §6 extras (other than the replay simulator). See docs/DECISIONS.md and docs/SOURCES.md "Still open".
+- Commands: `just test`, `just scan`, `cargo audit`. Commit only after tests pass.
