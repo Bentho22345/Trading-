@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from typing import Any, Iterable
 
 import aiosqlite
+
+log = logging.getLogger("radar.db")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT, updated REAL);
@@ -64,6 +67,65 @@ OLD_TABLES = ("tokens", "pairs", "price_ticks", "safety_reports", "pump_trades",
               "launch_watches", "traders", "trader_trades", "trader_stats", "sol_prices", "briefs")
 
 
+# what survives an upgrade or a recovery: keys, accounts, the trading wallet (in kv), settings and the copy history
+KEEP_TABLES = ("kv", "connectors", "users", "sessions", "email_tokens", "copy_wallets", "copy_trades", "copy_positions",
+               "copy_orders", "copy_equity")
+
+
+def _tables(path: Path) -> set[str] | None:
+    import sqlite3
+    try:
+        c = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        try:
+            return {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            c.close()
+    except sqlite3.Error:
+        return None
+
+
+def _salvage(path: Path) -> dict[str, tuple[list[str], list[tuple]]] | None:
+    """Read the tables worth keeping out of an old / broken database file (read-only; falls back to ignoring its WAL)."""
+    import sqlite3
+    for uri in (f"file:{path}?mode=ro", f"file:{path}?immutable=1"):
+        try:
+            c = sqlite3.connect(uri, uri=True, timeout=5)
+            try:
+                names = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                out = {}
+                for t in KEEP_TABLES:
+                    if t in names:
+                        lim = " ORDER BY rowid DESC LIMIT 50000" if t in ("copy_trades", "copy_orders", "copy_equity") else ""
+                        cur = c.execute(f"SELECT * FROM {t}{lim}")
+                        out[t] = ([d[0] for d in cur.description], cur.fetchall())
+                return out
+            finally:
+                c.close()
+        except sqlite3.Error as e:
+            log.warning("salvage via %s failed: %s", uri.split("?")[1], e)
+    return None
+
+
+def _set_aside(path: Path, keep: bool) -> None:
+    """Move the old file (and its WAL / shm) out of the way — or delete it when the disk is too full to keep a copy."""
+    import os
+    import shutil
+    import time as _t
+    stamp = _t.strftime("%Y%m%d-%H%M%S")
+    try:
+        free_mb = shutil.disk_usage(path.parent).free / 1e6
+    except OSError:
+        free_mb = 0.0
+    for suffix in ("", "-wal", "-shm"):
+        f = Path(f"{path}{suffix}")
+        if not f.exists():
+            continue
+        if keep or free_mb > 400:
+            os.replace(f, Path(f"{path}.pre-copy-{stamp}{suffix}"))
+        else:
+            f.unlink()
+
+
 class DB:
     def __init__(self, path: Path):
         self.path = path
@@ -72,8 +134,59 @@ class DB:
         self._ri = 0
 
     async def open(self) -> None:
+        """Open (creating if needed). An old all-in-one-terminal database, or one that can't be opened, is rebuilt: the
+        tables worth keeping are copied into a fresh file and the old one is set aside — startup never dies on it."""
+        salvaged = None
         if str(self.path) != ":memory:":
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            import time as _t
+            for old in self.path.parent.glob(f"{self.path.name}.pre-copy-*"):   # backups from an upgrade: kept 3 days
+                try:
+                    if _t.time() - old.stat().st_mtime > 3 * 86400:
+                        old.unlink()
+                except OSError:
+                    pass
+            if self.path.exists():
+                names = _tables(self.path)
+                if names is None or names & set(OLD_TABLES):
+                    salvaged = self._rebuild(names is not None)
+        try:
+            await self._open()
+        except Exception as e:  # noqa: BLE001 - a broken file must not keep the app down
+            if str(self.path) == ":memory:" or salvaged is not None:
+                raise
+            log.error("database open failed (%s) — rebuilding from what can be read", e)
+            await self.close()
+            salvaged = self._rebuild(True)
+            await self._open()
+        if salvaged:
+            await self._restore(salvaged)
+
+    def _rebuild(self, readable: bool) -> dict[str, tuple[list[str], list[tuple]]]:
+        data = _salvage(self.path) if readable or self.path.exists() else None
+        if data is None:
+            log.error("could not read %s — keeping it untouched beside a fresh database", self.path)
+            _set_aside(self.path, keep=True)
+            return {}
+        log.warning("rebuilding the database: kept %s", {t: len(rows) for t, (_, rows) in data.items()})
+        _set_aside(self.path, keep=False)
+        return data
+
+    async def _restore(self, data: dict[str, tuple[list[str], list[tuple]]]) -> None:
+        assert self.conn
+        for table, (cols, rows) in data.items():
+            if not rows:
+                continue
+            async with self.conn.execute(f"PRAGMA table_info({table})") as cur:
+                have = {r[1] for r in await cur.fetchall()}
+            idx = [i for i, c in enumerate(cols) if c in have]
+            if not idx:
+                continue
+            names = ", ".join(cols[i] for i in idx)
+            await self.many(f"INSERT OR IGNORE INTO {table} ({names}) VALUES ({', '.join('?' for _ in idx)})",
+                            [tuple(r[i] for i in idx) for r in rows])
+
+    async def _open(self) -> None:
         # autocommit: each write is its own (cheap, WAL + synchronous=NORMAL) transaction, so a write is one
         # thread hop instead of two (execute + commit). Bulk writes wrap themselves in BEGIN/COMMIT (see many()).
         self.conn = await aiosqlite.connect(self.path, isolation_level=None)
@@ -84,7 +197,10 @@ class DB:
         self._bulk = asyncio.Lock()
         await self.migrate()
         await self.conn.executescript(SCHEMA)
-        await self._drop_old()
+        try:
+            await self._drop_old()
+        except Exception as e:  # noqa: BLE001
+            log.warning("dropping old tables failed (%s) — they stay, unused", e)
         if str(self.path) != ":memory:":
             import os
             for _ in range(int(os.environ.get("RADAR_DB_READERS", "2"))):
@@ -139,10 +255,17 @@ class DB:
 
     async def close(self) -> None:
         for r in self.readers:
-            await r.close()
+            try:
+                await r.close()
+            except Exception:  # noqa: BLE001
+                pass
         self.readers = []
         if self.conn:
-            await self.conn.close()
+            try:
+                await self.conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self.conn = None
 
     async def exec(self, sql: str, params: Iterable[Any] = ()) -> int:
         assert self.conn
