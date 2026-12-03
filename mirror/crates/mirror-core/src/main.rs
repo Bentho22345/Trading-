@@ -12,6 +12,7 @@
 //! Threads: one pinned engine thread (all trading state), a tokio runtime
 //! for feeds/senders/API/Telegram/metrics, one SQLite writer thread.
 use anyhow::Result;
+use base64::Engine as _;
 use mimalloc::MiMalloc;
 use mirror_api::secrets::{self, SecretStore};
 use mirror_common::config::{LeadersFile, MirrorConfig, RunMode};
@@ -428,14 +429,57 @@ fn run(a: Args) -> Result<()> {
     if let Some(url) = rpc_url.clone() {
         let b = bus.clone();
         let ids = [("pump", progs.pump_curve), ("pump_amm", progs.pump_amm), ("pump_fees", progs.pump_fees)];
+        let path = db_path.clone();
         rt.spawn(async move {
+            use mirror_core::version_guard::{self, Verdict};
+            let fetch = |id: String, len: usize| {
+                let url = url.clone();
+                async move {
+                    let v = mirror_api::connectors::rpc_call(&url, "getAccountInfo", serde_json::json!([id, {"encoding": "base64", "dataSlice": {"offset": 0, "length": len}}])).await?;
+                    let exec = v["value"]["executable"].as_bool() == Some(true);
+                    let data = v["value"]["data"][0].as_str().and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok()).unwrap_or_default();
+                    Ok::<_, String>((v["value"].is_object(), exec, data))
+                }
+            };
             for (name, id) in ids {
-                match mirror_api::connectors::rpc_call(&url, "getAccountInfo", serde_json::json!([id.to_string(), {"encoding": "base64", "dataSlice": {"offset": 0, "length": 0}}])).await {
-                    Ok(v) if v["value"]["executable"].as_bool() == Some(true) => tracing::info!(program = name, "program present and executable"),
-                    Ok(_) => {
-                        let _ = b.send(BusEvent::Alert { level: AlertLevel::Critical, title: "Program check failed".into(), detail: format!("{name} {id} is not an executable account") });
+                let alert = |title: &str, detail: String| {
+                    let _ = b.send(BusEvent::Alert { level: AlertLevel::Critical, title: title.into(), detail });
+                };
+                let (exists, exec, data) = match fetch(id.to_string(), 36).await {
+                    Ok(x) => x,
+                    Err(e) => {
+                        tracing::warn!(program = name, "program check skipped: {e}");
+                        continue;
                     }
-                    Err(e) => tracing::warn!(program = name, "program check skipped: {e}"),
+                };
+                if !exists || !exec {
+                    alert("Program check failed", format!("{name} {id} is not an executable account"));
+                    continue;
+                }
+                let Some(pd) = version_guard::programdata_address(&data) else {
+                    tracing::info!(program = name, "executable, not upgradeable-loader: no version guard");
+                    continue;
+                };
+                let slot = match fetch(pd.to_string(), 12).await {
+                    Ok((_, _, d)) => version_guard::last_deploy_slot(&d),
+                    Err(e) => {
+                        tracing::warn!(program = name, "programdata read failed: {e}");
+                        None
+                    }
+                };
+                let Some(slot) = slot else { continue };
+                let verdict = {
+                    let path = path.clone();
+                    tokio::task::spawn_blocking(move || mirror_storage::Db::open(&path).and_then(|db| version_guard::check(&db, name, slot))).await
+                };
+                match verdict {
+                    Ok(Ok(Verdict::Baseline)) => tracing::info!(program = name, slot, "program deploy slot recorded (baseline)"),
+                    Ok(Ok(Verdict::Unchanged)) => tracing::info!(program = name, slot, "program unchanged since last start"),
+                    Ok(Ok(Verdict::Upgraded { was })) => {
+                        alert("Venue program upgraded", format!("{name} {id} redeployed at slot {slot} (was {was}). Review the IDL/fee changes before trusting native builders; pause buys if unsure."))
+                    }
+                    Ok(Err(e)) => tracing::warn!(program = name, "version guard db error: {e:#}"),
+                    Err(e) => tracing::warn!(program = name, "version guard task failed: {e}"),
                 }
             }
         });

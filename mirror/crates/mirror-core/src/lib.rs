@@ -5,3 +5,4 @@ pub mod gate;
 pub mod keystore;
 pub mod replay;
 pub mod runtime;
+pub mod version_guard;
