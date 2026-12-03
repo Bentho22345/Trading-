@@ -1672,6 +1672,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "bs58",
  "chrono",
  "core_affinity",
  "crossbeam-channel",
@@ -1690,10 +1691,12 @@ dependencies = [
  "mirror-venues",
  "parking_lot",
  "rand 0.9.5",
+ "reqwest",
  "serde",
  "serde_json",
  "solana-sdk",
  "tokio",
+ "toml",
  "tracing",
  "zeroize",
 ]

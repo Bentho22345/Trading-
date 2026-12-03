@@ -247,3 +247,17 @@ fn add_track_only_then_copy_then_remove_wallet() {
     e.handle(Input::Command(CommandEnvelope { command: Command::AddLeader { name: "x".into(), address: "notakey".into(), w_mult: 1.0, copy: true }, actor: "pwa:s".into() }));
     assert!(!e.leaders().iter().any(|l| l.name == "x"));
 }
+
+#[test]
+fn hot_reload_announces_changes() {
+    let mut e = engine(Pubkey::new_unique(), cfg(), None, false);
+    let mut c = e.cfg.clone();
+    c.sizing.max_trade_sol = 0.05;
+    e.handle(Input::Reload(Box::new(c)));
+    assert_eq!(e.cfg.sizing.max_trade_sol, 0.05);
+    assert!(e.io().events.borrow().iter().any(|x| matches!(x, BusEvent::ConfigChanged { key, .. } if key == "sizing")));
+    let n = e.io().events.borrow().len();
+    let same = e.cfg.clone();
+    e.handle(Input::Reload(Box::new(same)));
+    assert_eq!(e.io().events.borrow().len(), n, "no change → no notice");
+}

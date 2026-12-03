@@ -70,6 +70,8 @@ pub enum Input {
     Sent { copy_id: u64, results: Vec<SendResult> },
     Command(CommandEnvelope),
     LiveDecision { allowed: bool, actor: String, reason: String },
+    /// Hot reload of mirror.toml (only sizing/risk/exec/filters apply).
+    Reload(Box<MirrorConfig>),
     Tick,
 }
 
@@ -205,7 +207,36 @@ impl<I: Io> Engine<I> {
             Input::Sent { copy_id, results } => self.on_sent(copy_id, results),
             Input::Command(c) => self.on_command(c),
             Input::LiveDecision { allowed, actor, reason } => self.on_live_decision(allowed, actor, reason),
+            Input::Reload(c) => self.on_reload(*c),
             Input::Tick => self.on_tick(now_ns()),
+        }
+    }
+
+    /// Apply hot sections from a re-read config file. Every changed section
+    /// is announced (ConfigChanged → audit log + Telegram notice).
+    fn on_reload(&mut self, new: MirrorConfig) {
+        let sections: [(&str, String, String); 4] = [
+            ("sizing", j(&self.cfg.sizing), j(&new.sizing)),
+            ("risk", j(&self.cfg.risk), j(&new.risk)),
+            ("exec", j(&self.cfg.exec), j(&new.exec)),
+            ("filters", j(&self.cfg.filters), j(&new.filters)),
+        ];
+        let mut changed = false;
+        for (name, old, newv) in sections {
+            if old != newv {
+                changed = true;
+                self.io.publish(BusEvent::ConfigChanged { key: name.into(), old: old.replace('\n', "; "), new: newv.replace('\n', "; "), actor: "config-file".into() });
+            }
+        }
+        if changed {
+            self.cfg.sizing = new.sizing;
+            self.cfg.risk = new.risk;
+            self.cfg.exec = new.exec;
+            self.cfg.filters = new.filters;
+            self.risk.reload(self.cfg.risk.clone());
+        }
+        if j(&new.mode) != j(&self.cfg.mode) || j(&new.feeds) != j(&self.cfg.feeds) || j(&new.keys) != j(&self.cfg.keys) {
+            self.alert(AlertLevel::Warn, "Config changes need a restart", "mode/feeds/keys sections are only read at startup".into());
         }
     }
 
@@ -1163,4 +1194,8 @@ fn c_finish<I: Io>(e: &mut Engine<I>, c: Copy, sol: u64, tokens: u64, fee_total:
             e.sell_lot(&id, if full { 1.0 } else { frac }, "leader sold while buy in flight".into());
         }
     }
+}
+
+fn j<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_string(v).unwrap_or_default()
 }
