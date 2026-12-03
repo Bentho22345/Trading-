@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+chrono.workspace = true
 mirror-common.workspace = true
 tokio.workspace = true
 reqwest.workspace = true

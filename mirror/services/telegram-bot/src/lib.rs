@@ -216,7 +216,7 @@ pub async fn run(cfg: TelegramCfg, token: String, bus: broadcast::Sender<BusEven
                     Ok(e) => {
                         let level = {
                             let mut v = view.lock();
-                            v.apply(&e, mirror_common::clock::wall_ms() / 86_400_000);
+                            v.apply(&e, local_day());
                             v.level_override.unwrap_or(base_level)
                         };
                         if let Some(c) = cards::card(&e, level) {
@@ -226,6 +226,25 @@ pub async fn run(cfg: TelegramCfg, token: String, bus: broadcast::Sender<BusEven
                     Err(broadcast::error::RecvError::Lagged(n)) => outbox.push(text_card(format!("⚠️ Telegram fell behind: {n} events not shown"), false)),
                     Err(_) => break,
                 }
+            }
+        });
+    }
+
+    // Daily digest at `digest_hour_local`, in the server's local time zone
+    // (set TZ for the service; there is no tz database in the binary).
+    {
+        let (outbox, view) = (outbox.clone(), view.clone());
+        let hour = cfg.digest_hour_local;
+        tokio::spawn(async move {
+            let mut last: Option<chrono::NaiveDate> = None;
+            loop {
+                let now = chrono::Local::now().naive_local();
+                if digest_due(now, hour, last) {
+                    last = Some(now.date());
+                    let text = format!("🗓 <b>Daily digest</b>\n{}", view.lock().answer(&Query::Digest));
+                    outbox.push(text_card(text, false));
+                }
+                tokio::time::sleep(Duration::from_secs(60)).await;
             }
         });
     }
@@ -296,6 +315,19 @@ async fn handle_update(u: &Value, cfg: &TelegramCfg, client: &Client, outbox: &O
     outbox.push(text_card(reply, true));
 }
 
+/// Local calendar day number: "today" counters reset at local midnight,
+/// matching the digest.
+fn local_day() -> i64 {
+    use chrono::Datelike;
+    chrono::Local::now().date_naive().num_days_from_ce() as i64
+}
+
+/// True once per local day, in the configured hour.
+pub fn digest_due(now: chrono::NaiveDateTime, hour: u32, last: Option<chrono::NaiveDate>) -> bool {
+    use chrono::Timelike;
+    now.hour() == hour && last != Some(now.date())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,5 +349,15 @@ mod tests {
         assert_eq!(b["text"].as_str().unwrap().chars().count(), MAX_TEXT);
         assert_eq!(b["reply_markup"]["inline_keyboard"][0][0]["callback_data"], "s|50|M");
         assert!(Client::new("").is_err());
+    }
+
+    #[test]
+    fn digest_once_per_day_in_its_hour() {
+        let at = |d: u32, h: u32, m: u32| chrono::NaiveDate::from_ymd_opt(2026, 12, d).unwrap().and_hms_opt(h, m, 0).unwrap();
+        assert!(!digest_due(at(3, 20, 59), 21, None));
+        assert!(digest_due(at(3, 21, 0), 21, None));
+        let sent = Some(at(3, 21, 0).date());
+        assert!(!digest_due(at(3, 21, 30), 21, sent));
+        assert!(digest_due(at(4, 21, 1), 21, sent));
     }
 }
