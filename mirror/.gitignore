@@ -20,3 +20,7 @@ credentials/
 *.db
 *.db-*
 *.log
+
+# deploy-local copies
+deploy/mirror.env
+deploy/mirror.toml

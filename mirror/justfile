@@ -1,0 +1,63 @@
+# MIRROR task runner (https://github.com/casey/just). `just --list` for help.
+config := "config/mirror.toml"
+
+# Run every test (includes the key-leak log scan)
+test:
+    cargo test --workspace --locked
+
+# Lints + formatting check
+lint:
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets --locked
+
+# Dependency advisories (cargo install cargo-audit --locked)
+audit:
+    cargo audit
+
+# Scan every tracked file for Solana keypairs
+scan:
+    python3 scripts/pre-commit --self-test
+    python3 scripts/pre-commit --all
+
+# Install the pre-commit secret scan into this checkout
+hooks:
+    ./scripts/install-hooks.sh
+
+build:
+    cargo build --release --locked -p mirror-core
+
+check-config:
+    cargo run --release -p mirror-core -- check-config --config {{config}}
+
+# Shadow mode (the default run mode in the example config)
+run:
+    cargo run --release -p mirror-core -- run --config {{config}}
+
+# Print a new dashboard TOTP secret
+totp:
+    cargo run --release -p mirror-core -- totp-setup
+
+# Shadow-replay a folder of getTransaction JSON files
+replay dir:
+    cargo run --release -p mirror-core -- replay --config {{config}} --dir {{dir}}
+
+# Grade tracked wallets (optionally only those in an exported CSV)
+scout days="30" csv="":
+    cargo run --release -p mirror-core -- scout --config {{config}} --days {{days}} {{ if csv != "" { "--csv " + csv } else { "" } }}
+
+soak-report:
+    cargo run --release -p mirror-core -- soak-report --config {{config}}
+
+go-live:
+    cargo run --release -p mirror-core -- go-live --config {{config}}
+
+# TCP RTT to every configured endpoint (run on each candidate VPS)
+probe:
+    python3 scripts/region_probe {{config}}
+
+# Shadow stack: mirror + Prometheus + Grafana
+up:
+    docker compose -f deploy/docker-compose.yml up -d --build
+
+down:
+    docker compose -f deploy/docker-compose.yml down

@@ -1,0 +1,29 @@
+# CI for the MIRROR copy trader (mirror/ only; PULSE is unaffected).
+name: mirror
+on:
+  push:
+    paths: ["mirror/**", ".github/workflows/mirror.yml"]
+  pull_request:
+    paths: ["mirror/**", ".github/workflows/mirror.yml"]
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: mirror
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4   # pin to a commit SHA you have verified
+      - name: Secret scan
+        run: |
+          python3 scripts/pre-commit --self-test
+          python3 scripts/pre-commit --all
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Audit dependencies
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit

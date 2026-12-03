@@ -1,0 +1,6 @@
+global:
+  scrape_interval: 5s
+scrape_configs:
+  - job_name: mirror
+    static_configs:
+      - targets: ["127.0.0.1:9187"]   # telemetry.prometheus_bind
