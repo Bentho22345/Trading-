@@ -29,10 +29,19 @@ pub enum Payload {
     Executed(Box<TxView>),
     /// Transaction seen before/without execution meta. `executed`:
     /// Some(true/false) when the source knows (preconf status), else None.
-    PreExec { tx: Box<TxView>, executed: Option<bool> },
+    PreExec {
+        tx: Box<TxView>,
+        executed: Option<bool>,
+    },
     Account(Box<AccountUpdate>),
-    Slot { slot: u64, status: SlotStatus },
-    Blockhash { hash: Hash, slot: u64 },
+    Slot {
+        slot: u64,
+        status: SlotStatus,
+    },
+    Blockhash {
+        hash: Hash,
+        slot: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

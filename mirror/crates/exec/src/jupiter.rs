@@ -9,8 +9,8 @@
 use anyhow::{bail, Context, Result};
 use base64::Engine;
 use serde::Deserialize;
-use solana_sdk::message::AddressLookupTableAccount;
 use solana_sdk::instruction::{AccountMeta, Instruction};
+use solana_sdk::message::AddressLookupTableAccount;
 use solana_sdk::pubkey::Pubkey;
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -64,11 +64,7 @@ pub struct Route {
 fn to_ix(a: &ApiInstruction) -> Result<Instruction> {
     Ok(Instruction {
         program_id: Pubkey::from_str(&a.program_id)?,
-        accounts: a
-            .accounts
-            .iter()
-            .map(|x| Ok(AccountMeta { pubkey: Pubkey::from_str(&x.pubkey)?, is_signer: x.is_signer, is_writable: x.is_writable }))
-            .collect::<Result<Vec<_>>>()?,
+        accounts: a.accounts.iter().map(|x| Ok(AccountMeta { pubkey: Pubkey::from_str(&x.pubkey)?, is_signer: x.is_signer, is_writable: x.is_writable })).collect::<Result<Vec<_>>>()?,
         data: base64::engine::general_purpose::STANDARD.decode(&a.data)?,
     })
 }

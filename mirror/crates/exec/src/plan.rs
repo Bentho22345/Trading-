@@ -12,8 +12,8 @@ use mirror_venues::pump::{self, with_slippage_down, CurveCtx};
 use mirror_venues::pumpswap::{self, PoolCtx};
 use mirror_venues::Programs;
 use rand::seq::IndexedRandom;
-use solana_sdk::message::AddressLookupTableAccount;
 use solana_sdk::instruction::Instruction;
+use solana_sdk::message::AddressLookupTableAccount;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -102,21 +102,12 @@ impl Planner {
         // TODO_VERIFY: creator_fee_configurable lives in pump Global (not parsed yet); false = schedule fees.
         let fees = fc.curve_fees(c, false);
         let recipients: Vec<Pubkey> = ids::PUMP_BUYBACK_FEE_RECIPIENTS.iter().map(|s| Pubkey::from_str(s).unwrap()).collect();
-        let ctx = CurveCtx {
-            program: self.progs.pump_curve,
-            fee_program: self.progs.pump_fees,
-            mint: *mint,
-            base_token_program: *token_program,
-            buyback_fee_recipient: pick(&recipients).unwrap(),
-        };
+        let ctx = CurveCtx { program: self.progs.pump_curve, fee_program: self.progs.pump_fees, mint: *mint, base_token_program: *token_program, buyback_fee_recipient: pick(&recipients).unwrap() };
         let (expected, min, ixs) = match side {
             Side::Buy => {
                 let out = pump::quote_buy_exact_in(c, &fees, amount_in);
                 let min = with_slippage_down(out, cfg.slippage_buy_bps);
-                (out, min, vec![
-                    pump::ix_create_ata_idempotent(&self.me, &self.me, mint, token_program),
-                    pump::ix_buy_exact_quote_in_v3(&ctx, &self.me, amount_in, min),
-                ])
+                (out, min, vec![pump::ix_create_ata_idempotent(&self.me, &self.me, mint, token_program), pump::ix_buy_exact_quote_in_v3(&ctx, &self.me, amount_in, min)])
             }
             Side::Sell => {
                 let out = pump::quote_sell(c, &fees, amount_in);
@@ -186,7 +177,18 @@ impl Planner {
         if r.out_amount == 0 {
             return Err(PlanError::ZeroOut);
         }
-        Ok(ExecPlan { venue, route: RouteKind::Jupiter, side, mint: *mint, amount_in: r.in_amount, expected_out: r.out_amount, min_out: r.min_out, ixs: r.instructions, alts: r.alts, cu_limit: cfg.cu_limit_jupiter })
+        Ok(ExecPlan {
+            venue,
+            route: RouteKind::Jupiter,
+            side,
+            mint: *mint,
+            amount_in: r.in_amount,
+            expected_out: r.out_amount,
+            min_out: r.min_out,
+            ixs: r.instructions,
+            alts: r.alts,
+            cu_limit: cfg.cu_limit_jupiter,
+        })
     }
 }
 

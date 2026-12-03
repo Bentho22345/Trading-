@@ -3,7 +3,7 @@
 //! against core.telegram.org/bots/api#html-style (unreadable from the
 //! build environment).
 use mirror_common::config::NotifyLevel;
-use mirror_common::events::{AlertLevel, BusEvent, FillReport, StatusSnapshot, PositionView};
+use mirror_common::events::{AlertLevel, BusEvent, FillReport, PositionView, StatusSnapshot};
 use mirror_common::types::Side;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -27,7 +27,11 @@ pub fn esc(s: &str) -> String {
 }
 
 fn short(s: &str) -> String {
-    if s.len() > 12 { format!("{}…{}", &s[..4], &s[s.len() - 4..]) } else { s.to_string() }
+    if s.len() > 12 {
+        format!("{}…{}", &s[..4], &s[s.len() - 4..])
+    } else {
+        s.to_string()
+    }
 }
 
 fn sol(v: f64) -> String {
@@ -111,7 +115,18 @@ pub fn card(e: &BusEvent, level: NotifyLevel) -> Option<Card> {
             if level != All {
                 return None;
             }
-            Card { text: format!("⚠️ <b>SKIPPED</b> {} {} <code>{}</code>\n{}{}", esc(leader_name), side.as_str(), esc(&short(mint)), esc(reason), if detail.is_empty() { String::new() } else { format!(": {}", esc(detail)) }), buttons: vec![], critical: false }
+            Card {
+                text: format!(
+                    "⚠️ <b>SKIPPED</b> {} {} <code>{}</code>\n{}{}",
+                    esc(leader_name),
+                    side.as_str(),
+                    esc(&short(mint)),
+                    esc(reason),
+                    if detail.is_empty() { String::new() } else { format!(": {}", esc(detail)) }
+                ),
+                buttons: vec![],
+                critical: false,
+            }
         }
         BusEvent::Failed { leader_name, mint, side, reason, .. } => {
             if level == CriticalOnly {
@@ -127,10 +142,16 @@ pub fn card(e: &BusEvent, level: NotifyLevel) -> Option<Card> {
             if *al == AlertLevel::Info && matches!(level, TradesOnly) {
                 return None;
             }
-            let icon = match al { AlertLevel::Critical => "🚨 <b>CRITICAL</b>", AlertLevel::Warn => "⚠️", AlertLevel::Info => "ℹ️" };
+            let icon = match al {
+                AlertLevel::Critical => "🚨 <b>CRITICAL</b>",
+                AlertLevel::Warn => "⚠️",
+                AlertLevel::Info => "ℹ️",
+            };
             Card { text: format!("{icon} {}\n{}", esc(title), esc(detail)), buttons: vec![], critical }
         }
-        BusEvent::ConfigChanged { key, old, new, actor } => Card { text: format!("⚙️ <b>Config changed</b> {}: {} → {} (by {})", esc(key), esc(old), esc(new), esc(actor)), buttons: vec![], critical: true },
+        BusEvent::ConfigChanged { key, old, new, actor } => {
+            Card { text: format!("⚙️ <b>Config changed</b> {}: {} → {} (by {})", esc(key), esc(old), esc(new), esc(actor)), buttons: vec![], critical: true }
+        }
         _ => return None,
     };
     Some(c)
@@ -140,7 +161,13 @@ pub fn status_text(s: &StatusSnapshot) -> String {
     let mut t = format!(
         "<b>MIRROR</b> {} | {}\nbankroll {} | free {}\nopen {} | today {} | uPnL {}\nslot {} | up {}m",
         s.run_mode.to_uppercase(),
-        if s.killed { "KILLED" } else if s.buys_paused { "BUYS PAUSED" } else { "running" },
+        if s.killed {
+            "KILLED"
+        } else if s.buys_paused {
+            "BUYS PAUSED"
+        } else {
+            "running"
+        },
         sol(s.bankroll_sol),
         sol(s.free_sol),
         s.open_positions,
@@ -160,7 +187,17 @@ pub fn positions_text(ps: &[PositionView]) -> String {
         return "No open positions.".into();
     }
     ps.iter()
-        .map(|p| format!("{} <code>{}</code> {} | cost {} | uPnL {}{}", esc(&p.lot_id), esc(&short(&p.mint)), esc(&p.leader_name), sol(p.cost_sol), p.unrealized_sol.map(sol).unwrap_or("–".into()), if p.shadow { " (shadow)" } else { "" }))
+        .map(|p| {
+            format!(
+                "{} <code>{}</code> {} | cost {} | uPnL {}{}",
+                esc(&p.lot_id),
+                esc(&short(&p.mint)),
+                esc(&p.leader_name),
+                sol(p.cost_sol),
+                p.unrealized_sol.map(sol).unwrap_or("–".into()),
+                if p.shadow { " (shadow)" } else { "" }
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -179,12 +216,35 @@ mod tests {
 
     fn fill(side: Side) -> FillReport {
         FillReport {
-            shadow: false, side, leader_name: "Alpha#3".into(), leader: "L".into(),
-            mint: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU".into(), venue: Venue::PumpCurve, routed: false,
-            leader_sol: 1.2, leader_fraction: 0.08, my_sol: 0.16, my_tokens: 1, token_decimals: 6, my_fraction: 0.08,
-            bankroll_sol: 2.0, leader_slot: 312004118, my_slot: Some(312004118), slot_delta: Some(0), detect_to_send_us: Some(1400),
-            source: SourceKind::Shreds, entry_delta_pct: Some(0.9), fees_sol: 0.0011, fee_ratio: 0.007, leader_sig: "s".into(), my_sig: None,
-            pnl_sol: Some(0.084), pnl_pct: Some(52.5), leader_pnl_pct: Some(61.0), hold_secs: Some(252), full_exit: true,
+            shadow: false,
+            side,
+            leader_name: "Alpha#3".into(),
+            leader: "L".into(),
+            mint: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU".into(),
+            venue: Venue::PumpCurve,
+            routed: false,
+            leader_sol: 1.2,
+            leader_fraction: 0.08,
+            my_sol: 0.16,
+            my_tokens: 1,
+            token_decimals: 6,
+            my_fraction: 0.08,
+            bankroll_sol: 2.0,
+            leader_slot: 312004118,
+            my_slot: Some(312004118),
+            slot_delta: Some(0),
+            detect_to_send_us: Some(1400),
+            source: SourceKind::Shreds,
+            entry_delta_pct: Some(0.9),
+            fees_sol: 0.0011,
+            fee_ratio: 0.007,
+            leader_sig: "s".into(),
+            my_sig: None,
+            pnl_sol: Some(0.084),
+            pnl_pct: Some(52.5),
+            leader_pnl_pct: Some(61.0),
+            hold_secs: Some(252),
+            full_exit: true,
         }
     }
 

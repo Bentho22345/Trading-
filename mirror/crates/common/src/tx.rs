@@ -148,37 +148,15 @@ impl TxView {
     /// Returns the view and the number of bytes consumed.
     pub fn from_wire(bytes: &[u8], slot: u64, tx_index: Option<u64>) -> Result<(TxView, usize)> {
         use agave_transaction_view::transaction_view::TransactionView;
-        let (tv, used) = TransactionView::try_new_unsanitized_from_prefix(bytes)
-            .map_err(|e| anyhow!("wire parse: {e:?}"))?;
-        let sig_bytes = tv
-            .signatures()
-            .first()
-            .ok_or_else(|| anyhow!("no signature"))?
-            .as_ref()
-            .to_vec();
+        let (tv, used) = TransactionView::try_new_unsanitized_from_prefix(bytes).map_err(|e| anyhow!("wire parse: {e:?}"))?;
+        let sig_bytes = tv.signatures().first().ok_or_else(|| anyhow!("no signature"))?.as_ref().to_vec();
         let signature = Signature::try_from(sig_bytes.as_slice()).map_err(|_| anyhow!("bad sig"))?;
-        let keys: Vec<Pubkey> = tv
-            .static_account_keys()
-            .iter()
-            .map(|k| Pubkey::new_from_array(k.to_bytes()))
-            .collect();
+        let keys: Vec<Pubkey> = tv.static_account_keys().iter().map(|k| Pubkey::new_from_array(k.to_bytes())).collect();
         let num_static = keys.len();
-        let instructions = tv
-            .instructions_iter()
-            .map(|ix| Ix {
-                program_idx: ix.program_id_index,
-                accounts: ix.accounts.to_vec(),
-                data: ix.data.to_vec(),
-                stack_height: 1,
-            })
-            .collect();
+        let instructions = tv.instructions_iter().map(|ix| Ix { program_idx: ix.program_id_index, accounts: ix.accounts.to_vec(), data: ix.data.to_vec(), stack_height: 1 }).collect();
         let lookups: Vec<AltLookup> = tv
             .address_table_lookup_iter()
-            .map(|l| AltLookup {
-                table: Pubkey::new_from_array(l.account_key.to_bytes()),
-                writable: l.writable_indexes.to_vec(),
-                readonly: l.readonly_indexes.to_vec(),
-            })
+            .map(|l| AltLookup { table: Pubkey::new_from_array(l.account_key.to_bytes()), writable: l.writable_indexes.to_vec(), readonly: l.readonly_indexes.to_vec() })
             .collect();
         let alts_resolved = lookups.is_empty();
         Ok((
@@ -206,11 +184,7 @@ impl TxView {
         let slot = v.get("slot").and_then(Value::as_u64).unwrap_or(0);
         let tx = v.get("transaction").context("missing transaction")?;
         let msg = tx.get("message").context("missing message")?;
-        let sig_str = tx
-            .get("signatures")
-            .and_then(|s| s.get(0))
-            .and_then(Value::as_str)
-            .context("missing signature")?;
+        let sig_str = tx.get("signatures").and_then(|s| s.get(0)).and_then(Value::as_str).context("missing signature")?;
         let signature = Signature::from_str(sig_str).map_err(|e| anyhow!("sig: {e}"))?;
         let mut keys = Vec::new();
         for k in msg.get("accountKeys").and_then(Value::as_array).context("accountKeys")? {
@@ -220,24 +194,14 @@ impl TxView {
         let num_static = keys.len();
         let header = msg.get("header");
         let h = |n: &str| header.and_then(|h| h.get(n)).and_then(Value::as_u64).unwrap_or(0) as u8;
-        let instructions = msg
-            .get("instructions")
-            .and_then(Value::as_array)
-            .context("instructions")?
-            .iter()
-            .map(json_ix)
-            .collect::<Result<Vec<_>>>()?;
+        let instructions = msg.get("instructions").and_then(Value::as_array).context("instructions")?.iter().map(json_ix).collect::<Result<Vec<_>>>()?;
         let lookups = msg
             .get("addressTableLookups")
             .and_then(Value::as_array)
             .map(|a| {
                 a.iter()
                     .filter_map(|l| {
-                        Some(AltLookup {
-                            table: Pubkey::from_str(l.get("accountKey")?.as_str()?).ok()?,
-                            writable: u8_arr(l.get("writableIndexes")?),
-                            readonly: u8_arr(l.get("readonlyIndexes")?),
-                        })
+                        Some(AltLookup { table: Pubkey::from_str(l.get("accountKey")?.as_str()?).ok()?, writable: u8_arr(l.get("writableIndexes")?), readonly: u8_arr(l.get("readonlyIndexes")?) })
                     })
                     .collect::<Vec<_>>()
             })
@@ -258,12 +222,7 @@ impl TxView {
             }
             let failed = meta.get("err").map(|e| !e.is_null()).unwrap_or(false);
             let fee = meta.get("fee").and_then(Value::as_u64).unwrap_or(0);
-            let bal = |n: &str| -> Vec<u64> {
-                meta.get(n)
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_u64).collect())
-                    .unwrap_or_default()
-            };
+            let bal = |n: &str| -> Vec<u64> { meta.get(n).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default() };
             let tok = |n: &str| -> Result<Vec<TokenBal>> {
                 let mut out = Vec::new();
                 if let Some(arr) = meta.get(n).and_then(Value::as_array) {
@@ -271,16 +230,10 @@ impl TxView {
                         let ui = t.get("uiTokenAmount").context("uiTokenAmount")?;
                         out.push(TokenBal {
                             account_index: t.get("accountIndex").and_then(Value::as_u64).context("accountIndex")? as u8,
-                            mint: Pubkey::from_str(t.get("mint").and_then(Value::as_str).context("mint")?)
-                                .map_err(|e| anyhow!("{e}"))?,
+                            mint: Pubkey::from_str(t.get("mint").and_then(Value::as_str).context("mint")?).map_err(|e| anyhow!("{e}"))?,
                             owner: t.get("owner").and_then(Value::as_str).and_then(|s| Pubkey::from_str(s).ok()),
                             program: t.get("programId").and_then(Value::as_str).and_then(|s| Pubkey::from_str(s).ok()),
-                            amount: ui
-                                .get("amount")
-                                .and_then(Value::as_str)
-                                .context("amount")?
-                                .parse()
-                                .context("amount int")?,
+                            amount: ui.get("amount").and_then(Value::as_str).context("amount")?.parse().context("amount int")?,
                             decimals: ui.get("decimals").and_then(Value::as_u64).unwrap_or(0) as u8,
                         });
                     }
@@ -292,13 +245,7 @@ impl TxView {
                 for g in arr {
                     inner.push(InnerIxs {
                         index: g.get("index").and_then(Value::as_u64).context("inner index")? as u8,
-                        ixs: g
-                            .get("instructions")
-                            .and_then(Value::as_array)
-                            .context("inner ixs")?
-                            .iter()
-                            .map(json_ix)
-                            .collect::<Result<Vec<_>>>()?,
+                        ixs: g.get("instructions").and_then(Value::as_array).context("inner ixs")?.iter().map(json_ix).collect::<Result<Vec<_>>>()?,
                     });
                 }
             }
@@ -338,9 +285,7 @@ impl TxView {
 }
 
 fn u8_arr(v: &Value) -> Vec<u8> {
-    v.as_array()
-        .map(|a| a.iter().filter_map(Value::as_u64).map(|x| x as u8).collect())
-        .unwrap_or_default()
+    v.as_array().map(|a| a.iter().filter_map(Value::as_u64).map(|x| x as u8).collect()).unwrap_or_default()
 }
 
 fn json_ix(v: &Value) -> Result<Ix> {
@@ -350,10 +295,5 @@ fn json_ix(v: &Value) -> Result<Ix> {
     if program_idx > 255 {
         bail!("programIdIndex out of range");
     }
-    Ok(Ix {
-        program_idx: program_idx as u8,
-        accounts: u8_arr(v.get("accounts").context("ix accounts")?),
-        data,
-        stack_height: v.get("stackHeight").and_then(Value::as_u64).unwrap_or(0) as u8,
-    })
+    Ok(Ix { program_idx: program_idx as u8, accounts: u8_arr(v.get("accounts").context("ix accounts")?), data, stack_height: v.get("stackHeight").and_then(Value::as_u64).unwrap_or(0) as u8 })
 }

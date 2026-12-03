@@ -120,9 +120,7 @@ fn raw_decode_agrees_with_meta() {
         // Resolver as LeaderState would provide it: the leader's token accounts.
         let meta = tx.meta.clone().unwrap();
         let keys = tx.account_keys.clone();
-        let resolve = move |a: &mirror_common::Pubkey| {
-            meta.pre_token.iter().chain(meta.post_token.iter()).find(|t| keys.get(t.account_index as usize) == Some(a)).map(|t| t.mint)
-        };
+        let resolve = move |a: &mirror_common::Pubkey| meta.pre_token.iter().chain(meta.post_token.iter()).find(|t| keys.get(t.account_index as usize) == Some(a)).map(|t| t.mint);
         let Some(raw) = decode_raw(&tx.without_meta(), &leader, &progs, &resolve) else { continue };
         let DecodeOutcome::Action(LeaderAction::Trade(t)) = decode_meta(&tx, &leader, &progs, &tips) else { continue };
         if t.routed {

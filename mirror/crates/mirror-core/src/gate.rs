@@ -59,11 +59,7 @@ impl SoakReport {
         tr.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let deltas: Vec<i64> = copies.iter().filter_map(|c| c.slot_delta).collect();
         let drift: i64 = db.conn.query_row("SELECT COUNT(*) FROM alerts WHERE title LIKE 'Reconciliation drift%'", [], |r| r.get(0))?;
-        let kill: i64 = db.conn.query_row(
-            "SELECT COUNT(*) FROM audit_log WHERE action IN ('kill','panic_sell') AND (actor LIKE 'telegram:%' OR actor LIKE 'pwa:%')",
-            [],
-            |r| r.get(0),
-        )?;
+        let kill: i64 = db.conn.query_row("SELECT COUNT(*) FROM audit_log WHERE action IN ('kill','panic_sell') AND (actor LIKE 'telegram:%' OR actor LIKE 'pwa:%')", [], |r| r.get(0))?;
         let mut r = SoakReport {
             generated_ms: wall_ms(),
             hours,
@@ -197,7 +193,15 @@ mod tests {
     fn soak_metrics() {
         let db = Db::memory().unwrap();
         for i in 0..100u64 {
-            let rec = LatencyRecord { leader_sig: format!("s{i}"), t_recv_ns: 1_000, t_signed_ns: 1_000 + 2_000_000, slot_delta: Some(if i < 60 { 0 } else { 1 }), tracking_error_bps: Some(10.0), outcome: "shadow".into(), ..Default::default() };
+            let rec = LatencyRecord {
+                leader_sig: format!("s{i}"),
+                t_recv_ns: 1_000,
+                t_signed_ns: 1_000 + 2_000_000,
+                slot_delta: Some(if i < 60 { 0 } else { 1 }),
+                tracking_error_bps: Some(10.0),
+                outcome: "shadow".into(),
+                ..Default::default()
+            };
             db.insert_copy(&rec).unwrap();
         }
         db.conn.execute("UPDATE copies SET ts_ms = ts_ms - 80*3600*1000 WHERE leader_sig='s0'", []).unwrap();

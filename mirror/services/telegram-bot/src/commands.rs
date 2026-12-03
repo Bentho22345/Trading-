@@ -110,7 +110,21 @@ mod tests {
     }
     #[test]
     fn callbacks() {
-        let pv = |id: &str, mint: &str| PositionView { lot_id: id.into(), leader_name: "a".into(), leader: "l".into(), mint: mint.into(), venue: mirror_common::types::Venue::PumpCurve, tokens: 1, decimals: 6, cost_sol: 0.1, value_sol: None, realized_sol: 0.0, unrealized_sol: None, opened_ms: 0, shadow: true };
+        let pv = |id: &str, mint: &str| PositionView {
+            lot_id: id.into(),
+            leader_name: "a".into(),
+            leader: "l".into(),
+            mint: mint.into(),
+            venue: mirror_common::types::Venue::PumpCurve,
+            tokens: 1,
+            decimals: 6,
+            cost_sol: 0.1,
+            value_sol: None,
+            realized_sol: 0.0,
+            unrealized_sol: None,
+            opened_ms: 0,
+            shadow: true,
+        };
         let ps = vec![pv("L1", "M"), pv("L2", "N"), pv("L3", "M")];
         assert_eq!(callback("s|50|M", &ps).len(), 2);
         assert!(callback("s|500|M", &ps).is_empty());

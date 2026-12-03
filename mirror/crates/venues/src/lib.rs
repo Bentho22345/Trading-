@@ -13,5 +13,5 @@ pub mod pump;
 pub mod pumpswap;
 pub mod tables;
 
-pub use decode::{decode_meta, decode_raw, DecodeOutcome, RawTrade, RawAmounts, TipAccounts};
+pub use decode::{decode_meta, decode_raw, DecodeOutcome, RawAmounts, RawTrade, TipAccounts};
 pub use programs::Programs;

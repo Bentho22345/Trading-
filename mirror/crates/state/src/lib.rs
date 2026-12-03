@@ -258,12 +258,16 @@ impl State {
     pub fn track_amm_pool(&self, addr: Pubkey, pool: Pool, slot: u64) {
         self.pools.vaults.insert(pool.pool_base_token_account, (addr, true));
         self.pools.vaults.insert(pool.pool_quote_token_account, (addr, false));
-        self.pools.amm.entry(addr).and_modify(|e| {
-            if slot >= e.slot {
-                e.pool = pool.clone();
-                e.slot = slot;
-            }
-        }).or_insert(AmmEntry { pool, base_reserve: None, quote_reserve: None, slot });
+        self.pools
+            .amm
+            .entry(addr)
+            .and_modify(|e| {
+                if slot >= e.slot {
+                    e.pool = pool.clone();
+                    e.slot = slot;
+                }
+            })
+            .or_insert(AmmEntry { pool, base_reserve: None, quote_reserve: None, slot });
     }
 
     pub fn apply(&self, u: &AccountUpdate) -> Applied {
@@ -288,12 +292,16 @@ impl State {
         }
         if *o == self.pump_curve {
             if let Some(c) = BondingCurve::parse(&u.data) {
-                self.pools.curves.entry(u.pubkey).and_modify(|e| {
-                    if u.slot >= e.slot {
-                        e.curve = c.clone();
-                        e.slot = u.slot;
-                    }
-                }).or_insert(CurveEntry { curve: c, slot: u.slot });
+                self.pools
+                    .curves
+                    .entry(u.pubkey)
+                    .and_modify(|e| {
+                        if u.slot >= e.slot {
+                            e.curve = c.clone();
+                            e.slot = u.slot;
+                        }
+                    })
+                    .or_insert(CurveEntry { curve: c, slot: u.slot });
                 return Applied::Curve(u.pubkey);
             }
             return Applied::Ignored;
@@ -344,18 +352,30 @@ impl State {
             let (pool, is_base) = *v;
             drop(v);
             if let Some(mut e) = self.pools.amm.get_mut(&pool) {
-                if is_base { e.base_reserve = Some(amount) } else { e.quote_reserve = Some(amount) }
+                if is_base {
+                    e.base_reserve = Some(amount)
+                } else {
+                    e.quote_reserve = Some(amount)
+                }
                 e.slot = e.slot.max(u.slot);
             }
             return Applied::AmmReserve(pool);
         }
         if owner == self.my_pubkey {
             let mut me = self.me.write();
-            if closed { me.remove_token_account(&u.pubkey) } else { me.set_token_account(u.pubkey, mint, amount, u.slot) }
+            if closed {
+                me.remove_token_account(&u.pubkey)
+            } else {
+                me.set_token_account(u.pubkey, mint, amount, u.slot)
+            }
             return Applied::MyToken;
         }
         if let Some(mut l) = self.leaders.get_mut(&owner) {
-            if closed { l.remove_token_account(&u.pubkey) } else { l.set_token_account(u.pubkey, mint, amount, u.slot) }
+            if closed {
+                l.remove_token_account(&u.pubkey)
+            } else {
+                l.set_token_account(u.pubkey, mint, amount, u.slot)
+            }
             return Applied::LeaderToken(owner);
         }
         Applied::Ignored
@@ -460,7 +480,11 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
         let tx = mirror_common::tx::TxView::from_rpc_json(&v).unwrap();
         let s = State::new(Pubkey::new_unique(), [], &mirror_venues::Programs::mainnet());
-        for (n, a) in [("alt_BZ3iJri9", "BZ3iJri9NWoZyhUix6LzRo2HFXady9KJdagYfQvTwh42"), ("alt_DPQc8vZa", "DPQc8vZaqgnGBuTxgYLK5Dbbk8D1qKzZc1RB2Ra63cKX"), ("alt_CUZQhwZP", "CUZQhwZPc6YiH1zwCKn1h5fwM47PUBnNkydoFWxm7KfY")] {
+        for (n, a) in [
+            ("alt_BZ3iJri9", "BZ3iJri9NWoZyhUix6LzRo2HFXady9KJdagYfQvTwh42"),
+            ("alt_DPQc8vZa", "DPQc8vZaqgnGBuTxgYLK5Dbbk8D1qKzZc1RB2Ra63cKX"),
+            ("alt_CUZQhwZP", "CUZQhwZPc6YiH1zwCKn1h5fwM47PUBnNkydoFWxm7KfY"),
+        ] {
             let (o, d, l) = snap(n);
             s.apply(&AccountUpdate { pubkey: a.parse().unwrap(), owner: o, lamports: l, data: d, slot: 1 });
         }

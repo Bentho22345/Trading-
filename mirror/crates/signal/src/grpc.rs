@@ -21,9 +21,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use yellowstone_grpc_client::GeyserGrpcClient;
 use yellowstone_grpc_proto::prelude::{
-    subscribe_request_filter_accounts_filter::Filter, subscribe_request_filter_accounts_filter_memcmp::Data, subscribe_update::UpdateOneof,
-    CommitmentLevel, SubscribeRequest, SubscribeRequestFilterAccounts, SubscribeRequestFilterAccountsFilter,
-    SubscribeRequestFilterAccountsFilterMemcmp, SubscribeRequestFilterBlocksMeta, SubscribeRequestFilterSlots,
+    subscribe_request_filter_accounts_filter::Filter, subscribe_request_filter_accounts_filter_memcmp::Data, subscribe_update::UpdateOneof, CommitmentLevel, SubscribeRequest,
+    SubscribeRequestFilterAccounts, SubscribeRequestFilterAccountsFilter, SubscribeRequestFilterAccountsFilterMemcmp, SubscribeRequestFilterBlocksMeta, SubscribeRequestFilterSlots,
     SubscribeRequestFilterTransactions, SubscribeRequestPing, SubscribeUpdateTransaction,
 };
 
@@ -41,10 +40,7 @@ pub fn build_request(i: &Interest, from_slot: Option<u64>) -> SubscribeRequest {
     let s = |v: &[Pubkey]| v.iter().map(|p| p.to_string()).collect::<Vec<_>>();
     let mut transactions = HashMap::new();
     if !i.leaders.is_empty() {
-        transactions.insert(
-            "leaders".to_string(),
-            SubscribeRequestFilterTransactions { vote: Some(false), failed: Some(false), account_include: s(&i.leaders), ..Default::default() },
-        );
+        transactions.insert("leaders".to_string(), SubscribeRequestFilterTransactions { vote: Some(false), failed: Some(false), account_include: s(&i.leaders), ..Default::default() });
     }
     let mut accounts = HashMap::new();
     if !i.accounts.is_empty() {
@@ -86,11 +82,7 @@ pub fn tx_from_proto(u: &SubscribeUpdateTransaction) -> Result<TxView> {
     let signature = Signature::try_from(info.signature.as_slice()).map_err(|_| anyhow!("bad signature"))?;
     let mut keys = msg.account_keys.iter().map(|k| pk_from(k)).collect::<Result<Vec<_>>>()?;
     let num_static = keys.len();
-    let instructions = msg
-        .instructions
-        .iter()
-        .map(|ix| Ix { program_idx: ix.program_id_index as u8, accounts: ix.accounts.clone(), data: ix.data.clone(), stack_height: 1 })
-        .collect();
+    let instructions = msg.instructions.iter().map(|ix| Ix { program_idx: ix.program_id_index as u8, accounts: ix.accounts.clone(), data: ix.data.clone(), stack_height: 1 }).collect();
     let lookups = msg
         .address_table_lookups
         .iter()
@@ -169,13 +161,7 @@ fn slot_status(s: i32) -> SlotStatus {
 
 /// Run the subscription forever. `interest` is re-read on every reconnect
 /// and whenever `refresh` fires (filters are replaced in place).
-pub async fn run(
-    endpoint: String,
-    x_token: Option<String>,
-    interest: Arc<parking_lot::RwLock<Interest>>,
-    mut refresh: tokio::sync::watch::Receiver<()>,
-    sig: SignalTx,
-) {
+pub async fn run(endpoint: String, x_token: Option<String>, interest: Arc<parking_lot::RwLock<Interest>>, mut refresh: tokio::sync::watch::Receiver<()>, sig: SignalTx) {
     let src = SourceKind::Grpc;
     let mut last_slot: Option<u64> = None;
     let mut backoff = Duration::from_millis(200);
@@ -291,7 +277,11 @@ mod tests {
                         recent_blockhash: vec![0; 32],
                         instructions: tx.instructions.iter().map(|i| CompiledInstruction { program_id_index: i.program_idx as u32, accounts: i.accounts.clone(), data: i.data.clone() }).collect(),
                         versioned: !tx.lookups.is_empty(),
-                        address_table_lookups: tx.lookups.iter().map(|l| MessageAddressTableLookup { account_key: l.table.to_bytes().to_vec(), writable_indexes: l.writable.clone(), readonly_indexes: l.readonly.clone() }).collect(),
+                        address_table_lookups: tx
+                            .lookups
+                            .iter()
+                            .map(|l| MessageAddressTableLookup { account_key: l.table.to_bytes().to_vec(), writable_indexes: l.writable.clone(), readonly_indexes: l.readonly.clone() })
+                            .collect(),
                         config: None,
                     }),
                 }),
@@ -300,7 +290,18 @@ mod tests {
                     fee: m.fee,
                     pre_balances: m.pre_balances.clone(),
                     post_balances: m.post_balances.clone(),
-                    inner_instructions: m.inner.iter().map(|g| InnerInstructions { index: g.index as u32, instructions: g.ixs.iter().map(|i| InnerInstruction { program_id_index: i.program_idx as u32, accounts: i.accounts.clone(), data: i.data.clone(), stack_height: Some(i.stack_height as u32) }).collect() }).collect(),
+                    inner_instructions: m
+                        .inner
+                        .iter()
+                        .map(|g| InnerInstructions {
+                            index: g.index as u32,
+                            instructions: g
+                                .ixs
+                                .iter()
+                                .map(|i| InnerInstruction { program_id_index: i.program_idx as u32, accounts: i.accounts.clone(), data: i.data.clone(), stack_height: Some(i.stack_height as u32) })
+                                .collect(),
+                        })
+                        .collect(),
                     pre_token_balances: tb(&m.pre_token),
                     post_token_balances: tb(&m.post_token),
                     loaded_writable_addresses: loaded[..n_lookup_w].iter().map(|k| k.to_bytes().to_vec()).collect(),

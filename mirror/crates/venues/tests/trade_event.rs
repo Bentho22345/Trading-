@@ -49,14 +49,20 @@ fn trade_events_parse_and_reprice() {
                 let gross = e.sol_amount + e.fee + e.creator_fee;
                 let out = pump::quote_buy_exact_in(&pre, &fees, gross);
                 let err = (out as f64 - e.token_amount as f64).abs() / e.token_amount.max(1) as f64;
-                if err >= 0.002 { assert!(e.mayhem_mode, "{name}: buy quote {out} vs event {} ({err})", e.token_amount); mayhem_mismatch += 1; }
+                if err >= 0.002 {
+                    assert!(e.mayhem_mode, "{name}: buy quote {out} vs event {} ({err})", e.token_amount);
+                    mayhem_mismatch += 1;
+                }
             } else {
                 pre.virtual_quote_reserves += e.sol_amount;
                 pre.virtual_token_reserves -= e.token_amount;
                 let net = pump::quote_sell(&pre, &fees, e.token_amount);
                 let want = e.sol_amount - e.fee - e.creator_fee;
                 let err = (net as f64 - want as f64).abs() / want.max(1) as f64;
-                if err >= 0.002 { assert!(e.mayhem_mode, "{name}: sell quote {net} vs event {want} ({err})"); mayhem_mismatch += 1; }
+                if err >= 0.002 {
+                    assert!(e.mayhem_mode, "{name}: sell quote {net} vs event {want} ({err})");
+                    mayhem_mismatch += 1;
+                }
             }
             checked += 1;
         }

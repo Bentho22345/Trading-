@@ -49,14 +49,7 @@ impl Health {
                 let lag = tip as i64 - e.last_slot as i64;
                 let stale = now.saturating_sub(e.last_frame_ns) > 10_000_000_000;
                 let (w, a) = wins(*k);
-                SourceStatus {
-                    source: k.as_str().into(),
-                    healthy: e.connected && !stale && lag <= max_lag as i64,
-                    last_slot: e.last_slot,
-                    lag_slots: lag,
-                    wins: w,
-                    arrivals: a,
-                }
+                SourceStatus { source: k.as_str().into(), healthy: e.connected && !stale && lag <= max_lag as i64, last_slot: e.last_slot, lag_slots: lag, wins: w, arrivals: a }
             })
             .collect()
     }

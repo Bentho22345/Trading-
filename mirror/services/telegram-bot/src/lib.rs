@@ -279,7 +279,11 @@ async fn handle_update(u: &Value, cfg: &TelegramCfg, client: &Client, outbox: &O
     let reply = match commands::parse(&text) {
         Action::Cmd(c) => {
             let ok = commands(CommandEnvelope { command: c, actor });
-            if ok { "✅ sent".to_string() } else { "❌ engine queue full".to_string() }
+            if ok {
+                "✅ sent".to_string()
+            } else {
+                "❌ engine queue full".to_string()
+            }
         }
         Action::Query(q) => view.lock().answer(&q),
         Action::Notify(l) => {

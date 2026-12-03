@@ -37,12 +37,7 @@ fn redact(s: &str) -> String {
 
 impl Senders {
     pub fn new(enabled: Vec<SenderKind>, helius_sender_url: &str, helius_key: Option<&str>, rpc_url: Option<String>, jito_url: Option<String>, mev_protect: bool) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .tcp_nodelay(true)
-            .pool_idle_timeout(Duration::from_secs(90))
-            .tcp_keepalive(Duration::from_secs(15))
-            .timeout(Duration::from_secs(3))
-            .build()?;
+        let client = reqwest::Client::builder().tcp_nodelay(true).pool_idle_timeout(Duration::from_secs(90)).tcp_keepalive(Duration::from_secs(15)).timeout(Duration::from_secs(3)).build()?;
         let helius_base = helius_key.map(|k| format!("{helius_sender_url}?api-key={k}"));
         Ok(Senders { client, helius_base, rpc_url, jito_url: jito_url.filter(|u| !u.is_empty()), enabled, mev_protect })
     }

@@ -207,7 +207,6 @@ fn e_state(e: &Engine<Rec>) -> Arc<State> {
     e.state()
 }
 
-
 #[test]
 fn pumpswap_without_pool_state_is_unverified() {
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/pumpswap/3DSz4GDxt1RR5GmQ.json");

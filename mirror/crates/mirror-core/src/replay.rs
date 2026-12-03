@@ -134,7 +134,11 @@ pub fn render(events: &[BusEvent]) -> String {
                 s.push_str(&format!("slot {slot:>10}  DETECT {leader_name} {} {:.4} SOL {} {}\n", side.as_str(), sol, venue.as_str(), short(mint)));
             }
             BusEvent::Filled(f) => {
-                if f.side == mirror_common::types::Side::Buy { buys += 1 } else { sells += 1 }
+                if f.side == mirror_common::types::Side::Buy {
+                    buys += 1
+                } else {
+                    sells += 1
+                }
                 pnl += f.pnl_sol.unwrap_or(0.0);
                 s.push_str(&format!(
                     "                  {} {} {:.4} SOL ({} tokens) {}{}\n",
@@ -162,7 +166,11 @@ pub fn render(events: &[BusEvent]) -> String {
 }
 
 fn short(m: &str) -> String {
-    if m.len() > 8 { format!("{}…", &m[..6]) } else { m.to_string() }
+    if m.len() > 8 {
+        format!("{}…", &m[..6])
+    } else {
+        m.to_string()
+    }
 }
 
 #[cfg(test)]

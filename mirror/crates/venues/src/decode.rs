@@ -130,13 +130,7 @@ pub fn decode_meta(tx: &TxView, leader: &Pubkey, progs: &Programs, tips: &TipAcc
         // A closed WSOL account returns amount + rent; the amount part is
         // accounted by wsol_d, so only rent must be removed. For other closed
         // token accounts the whole lamport balance is rent.
-        rent_reclaimed
-            - meta
-                .pre_token
-                .iter()
-                .filter(|t| t.owner.as_ref() == Some(leader) && t.mint == wsol && !post_idx.contains(&t.account_index))
-                .map(|t| t.amount as i128)
-                .sum::<i128>()
+        rent_reclaimed - meta.pre_token.iter().filter(|t| t.owner.as_ref() == Some(leader) && t.mint == wsol && !post_idx.contains(&t.account_index)).map(|t| t.amount as i128).sum::<i128>()
     };
     let swap_sol: i128 = sol_delta + wsol_d.delta() + fee_adj + tips_paid + rent_created - rent_reclaimed_sol_only;
 
@@ -178,12 +172,7 @@ pub fn decode_meta(tx: &TxView, leader: &Pubkey, progs: &Programs, tips: &TipAcc
             .iter()
             .filter(|t| t.mint == mint && t.owner.as_ref() != Some(leader))
             .find(|t| {
-                let pre = meta
-                    .pre_token
-                    .iter()
-                    .find(|p| p.account_index == t.account_index)
-                    .map(|p| p.amount)
-                    .unwrap_or(0);
+                let pre = meta.pre_token.iter().find(|p| p.account_index == t.account_index).map(|p| p.amount).unwrap_or(0);
                 t.amount > pre
             })
             .and_then(|t| t.owner);
@@ -244,8 +233,7 @@ pub fn decode_meta(tx: &TxView, leader: &Pubkey, progs: &Programs, tips: &TipAcc
 
 /// Programs that move tokens/SOL but cannot swap.
 fn is_plumbing(p: &Pubkey) -> bool {
-    [pk::SYSTEM_PROGRAM(), pk::TOKEN_PROGRAM(), pk::TOKEN_2022_PROGRAM(), pk::ATA_PROGRAM(), pk::COMPUTE_BUDGET(), pk::MEMO_PROGRAM(), pk::MEMO_V1_PROGRAM()]
-        .contains(p)
+    [pk::SYSTEM_PROGRAM(), pk::TOKEN_PROGRAM(), pk::TOKEN_2022_PROGRAM(), pk::ATA_PROGRAM(), pk::COMPUTE_BUDGET(), pk::MEMO_PROGRAM(), pk::MEMO_V1_PROGRAM()].contains(p)
 }
 
 /// True when any instruction (top or CPI) calls a non-plumbing program.
@@ -306,7 +294,11 @@ fn quote_of(spec: &IxSpec, mints: &[Pubkey]) -> Option<Pubkey> {
         Venue::RaydiumAmmV4 => None,
         _ => mints.iter().find(|m| ids::is_sol_like_mint(m)).copied().or_else(|| {
             // Non-SOL pair: report the quote slot as given.
-            if mints.len() == 2 { Some(mints[1]) } else { None }
+            if mints.len() == 2 {
+                Some(mints[1])
+            } else {
+                None
+            }
         }),
     }
 }
@@ -374,15 +366,7 @@ pub fn decode_raw(tx: &TxView, leader: &Pubkey, progs: &Programs, token_account_
 }
 
 /// Does the swap take the base token as input? None = cannot tell.
-fn input_is_base(
-    leader: &Pubkey,
-    input: &Pubkey,
-    output: &Pubkey,
-    base: &Pubkey,
-    base_prog: &Pubkey,
-    quote: &Pubkey,
-    resolve: &dyn Fn(&Pubkey) -> Option<Pubkey>,
-) -> Option<bool> {
+fn input_is_base(leader: &Pubkey, input: &Pubkey, output: &Pubkey, base: &Pubkey, base_prog: &Pubkey, quote: &Pubkey, resolve: &dyn Fn(&Pubkey) -> Option<Pubkey>) -> Option<bool> {
     match (resolve(input), resolve(output)) {
         (Some(m), _) if m == *base => return Some(true),
         (Some(m), _) if m == *quote => return Some(false),

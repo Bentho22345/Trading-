@@ -455,4 +455,3 @@ pub async fn serve(bind: &str, st: Arc<ApiState>, static_dir: Option<PathBuf>) -
     axum::serve(l, router(st, static_dir)).await?;
     Ok(())
 }
-

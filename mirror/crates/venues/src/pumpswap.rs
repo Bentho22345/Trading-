@@ -41,7 +41,11 @@ impl Pool {
     }
     /// The non-SOL mint of the pool, whichever side it is on.
     pub fn memecoin(&self) -> Pubkey {
-        if self.base_mint == pk::WSOL_MINT() { self.quote_mint } else { self.base_mint }
+        if self.base_mint == pk::WSOL_MINT() {
+            self.quote_mint
+        } else {
+            self.base_mint
+        }
     }
 
     pub fn parse(data: &[u8]) -> Option<Self> {
@@ -56,7 +60,14 @@ impl Pool {
         p.pool_quote_token_account = r.pubkey()?;
         let _lp_supply = r.u64()?;
         // Fields below were added over time; tolerate shorter accounts.
-        macro_rules! opt { ($e:expr) => { match $e { Some(v) => v, None => return Some(p) } } }
+        macro_rules! opt {
+            ($e:expr) => {
+                match $e {
+                    Some(v) => v,
+                    None => return Some(p),
+                }
+            };
+        }
         p.coin_creator = opt!(r.pubkey());
         p.is_mayhem_mode = opt!(r.bool());
         p.is_cashback_coin = opt!(r.bool());
@@ -215,11 +226,7 @@ fn v2_accounts(c: &PoolCtx, user: &Pubkey) -> Vec<AccountMeta> {
 fn system_transfer(from: &Pubkey, to: &Pubkey, lamports: u64) -> Instruction {
     let mut data = 2u32.to_le_bytes().to_vec();
     data.extend_from_slice(&lamports.to_le_bytes());
-    Instruction {
-        program_id: pk::SYSTEM_PROGRAM(),
-        accounts: vec![AccountMeta::new(*from, true), AccountMeta::new(*to, false)],
-        data,
-    }
+    Instruction { program_id: pk::SYSTEM_PROGRAM(), accounts: vec![AccountMeta::new(*from, true), AccountMeta::new(*to, false)], data }
 }
 
 fn sync_native(account: &Pubkey) -> Instruction {
@@ -227,11 +234,7 @@ fn sync_native(account: &Pubkey) -> Instruction {
 }
 
 fn close_account(account: &Pubkey, owner: &Pubkey) -> Instruction {
-    Instruction {
-        program_id: pk::TOKEN_PROGRAM(),
-        accounts: vec![AccountMeta::new(*account, false), AccountMeta::new(*owner, false), AccountMeta::new_readonly(*owner, true)],
-        data: vec![9],
-    }
+    Instruction { program_id: pk::TOKEN_PROGRAM(), accounts: vec![AccountMeta::new(*account, false), AccountMeta::new(*owner, false), AccountMeta::new_readonly(*owner, true)], data: vec![9] }
 }
 
 /// Full instruction list for a buy: create base ATA, wrap SOL, buy, unwrap.
@@ -265,11 +268,7 @@ pub fn build_sell(c: &PoolCtx, user: &Pubkey, base_in: u64, min_quote_out: u64) 
     let mut data = SELL_V2.to_vec();
     data.extend_from_slice(&base_in.to_le_bytes());
     data.extend_from_slice(&min_quote_out.to_le_bytes());
-    Some(vec![
-        ix_create_ata_idempotent(user, user, &p.quote_mint, &c.quote_token_program),
-        Instruction { program_id: c.program, accounts: v2_accounts(c, user), data },
-        close_account(&wsol_ata, user),
-    ])
+    Some(vec![ix_create_ata_idempotent(user, user, &p.quote_mint, &c.quote_token_program), Instruction { program_id: c.program, accounts: v2_accounts(c, user), data }, close_account(&wsol_ata, user)])
 }
 
 #[cfg(test)]

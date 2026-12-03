@@ -10,8 +10,8 @@
 //! and blockhash state are pushed into [`State`] by the streams.
 use crate::keystore::HotKey;
 use mirror_common::clock::{now_ns, wall_ms};
-use mirror_common::config::{MirrorConfig, OrphanPolicy, RunMode, SenderKind, SignalMode, TransferOutPolicy};
 use mirror_common::config::Leader;
+use mirror_common::config::{MirrorConfig, OrphanPolicy, RunMode, SenderKind, SignalMode, TransferOutPolicy};
 use mirror_common::events::{AlertLevel, BusEvent, Command, CommandEnvelope, FillReport, LatencyRecord, LeaderStatus, StatusSnapshot};
 use mirror_common::ids::{self, pk};
 use mirror_common::tx::TxView;
@@ -66,10 +66,20 @@ pub trait Io {
 #[derive(Debug)]
 pub enum Input {
     Signal(Signal),
-    Planned { copy_id: u64, result: Result<ExecPlan, PlanError> },
-    Sent { copy_id: u64, results: Vec<SendResult> },
+    Planned {
+        copy_id: u64,
+        result: Result<ExecPlan, PlanError>,
+    },
+    Sent {
+        copy_id: u64,
+        results: Vec<SendResult>,
+    },
     Command(CommandEnvelope),
-    LiveDecision { allowed: bool, actor: String, reason: String },
+    LiveDecision {
+        allowed: bool,
+        actor: String,
+        reason: String,
+    },
     /// Hot reload of mirror.toml (only sizing/risk/exec/filters apply).
     Reload(Box<MirrorConfig>),
     Tick,
@@ -215,12 +225,8 @@ impl<I: Io> Engine<I> {
     /// Apply hot sections from a re-read config file. Every changed section
     /// is announced (ConfigChanged → audit log + Telegram notice).
     fn on_reload(&mut self, new: MirrorConfig) {
-        let sections: [(&str, String, String); 4] = [
-            ("sizing", j(&self.cfg.sizing), j(&new.sizing)),
-            ("risk", j(&self.cfg.risk), j(&new.risk)),
-            ("exec", j(&self.cfg.exec), j(&new.exec)),
-            ("filters", j(&self.cfg.filters), j(&new.filters)),
-        ];
+        let sections: [(&str, String, String); 4] =
+            [("sizing", j(&self.cfg.sizing), j(&new.sizing)), ("risk", j(&self.cfg.risk), j(&new.risk)), ("exec", j(&self.cfg.exec), j(&new.exec)), ("filters", j(&self.cfg.filters), j(&new.filters))];
         let mut changed = false;
         for (name, old, newv) in sections {
             if old != newv {
@@ -427,14 +433,7 @@ impl<I: Io> Engine<I> {
 
     fn skip(&self, t: &TradeEvent, reason: &str, detail: String) {
         self.metrics.inc(&format!("skip_{}", reason.to_lowercase()));
-        self.io.publish(BusEvent::Skipped {
-            leader_name: self.leader_name(&t.leader),
-            mint: t.mint.to_string(),
-            side: t.side,
-            reason: reason.into(),
-            detail,
-            leader_sig: t.signature.to_string(),
-        });
+        self.io.publish(BusEvent::Skipped { leader_name: self.leader_name(&t.leader), mint: t.mint.to_string(), side: t.side, reason: reason.into(), detail, leader_sig: t.signature.to_string() });
     }
 
     fn wallet(&self) -> Wallet {
@@ -521,14 +520,21 @@ impl<I: Io> Engine<I> {
         let leader_price = t.price_lamports_per_unit();
         let premium = |plan: &ExecPlan| -> Option<f64> {
             let ours = plan.expected_price()?;
-            if leader_price > 0.0 { Some((ours / leader_price - 1.0) * 100.0) } else { None }
+            if leader_price > 0.0 {
+                Some((ours / leader_price - 1.0) * 100.0)
+            } else {
+                None
+            }
         };
         let probe = if provisional > 0 { self.planner.plan_native(&self.cfg.exec, Side::Buy, t.venue, &t.mint, &t.pool, &t.token_program, provisional) } else { Err(PlanError::ZeroOut) };
         if matches!(probe, Err(PlanError::Mayhem)) {
             return self.skip(&t, "MAYHEM_COIN", "mayhem-mode coins are ignored".into());
         }
         let entry_premium_pct = probe.as_ref().ok().and_then(&premium);
-        let d = match sizing::size_buy(&self.cfg.sizing, &BuyInput { leader_spent: t.sol_amount, leader_basis: basis, w_mult, bankroll, spendable, cap_room, est_fixed_costs: est_fees, entry_premium_pct }) {
+        let d = match sizing::size_buy(
+            &self.cfg.sizing,
+            &BuyInput { leader_spent: t.sol_amount, leader_basis: basis, w_mult, bankroll, spendable, cap_room, est_fixed_costs: est_fees, entry_premium_pct },
+        ) {
             Ok(d) => d,
             Err(r) => return self.skip(&t, &skip_code(r).to_uppercase(), format!("{r:?}")),
         };
@@ -636,7 +642,13 @@ impl<I: Io> Engine<I> {
             Err(PlanError::Mayhem) => self.skip(&c.trade, "MAYHEM_COIN", "mayhem-mode coins are ignored".into()),
             Err(e) => {
                 if self.cfg.exec.jupiter_fallback && self.planner.jupiter.is_some() {
-                    let slippage = if c.side == Side::Buy { self.cfg.exec.slippage_buy_bps } else if c.full_exit { self.cfg.exec.emergency_sell_slippage_bps } else { self.cfg.exec.slippage_sell_bps };
+                    let slippage = if c.side == Side::Buy {
+                        self.cfg.exec.slippage_buy_bps
+                    } else if c.full_exit {
+                        self.cfg.exec.emergency_sell_slippage_bps
+                    } else {
+                        self.cfg.exec.slippage_sell_bps
+                    };
                     let job = JupiterJob { side: c.side, venue: c.trade.venue, mint: c.trade.mint, amount: c.amount_in, slippage_bps: slippage };
                     let id = c.id;
                     self.copies.insert(id, c);
@@ -677,14 +689,24 @@ impl<I: Io> Engine<I> {
         let Some(key) = self.key.clone() else { return self.fail(&c, "NO_KEY", "live without key".into()) };
         let Some(bh) = self.state.chain.fresh_blockhash(120) else { return self.fail(&c, "NO_BLOCKHASH", "no fresh blockhash from stream".into()) };
         let tip = fee.tier.map(|_| (*self.sender_tips.choose(&mut rand::rng()).unwrap(), fee.tip));
-        let signed = match sign_tx(mirror_exec::assemble::TxParts { payer: key.keypair(), cu_limit: fee.cu_limit, cu_price: fee.cu_price, ixs: p.ixs.clone(), tip, alts: p.alts.clone(), blockhash: bh }) {
-            Ok(s) => s,
-            Err(e) => return self.fail(&c, "SIGN_FAILED", format!("{e:#}")),
-        };
+        let signed =
+            match sign_tx(mirror_exec::assemble::TxParts { payer: key.keypair(), cu_limit: fee.cu_limit, cu_price: fee.cu_price, ixs: p.ixs.clone(), tip, alts: p.alts.clone(), blockhash: bh }) {
+                Ok(s) => s,
+                Err(e) => return self.fail(&c, "SIGN_FAILED", format!("{e:#}")),
+            };
         c.signed_ns = now_ns();
         self.metrics.record(Stage::Sign, c.signed_ns.saturating_sub(c.sized_ns));
         let (_, bh_slot) = self.state.chain.blockhash().unwrap_or((bh, self.state.chain.slot()));
-        self.tracker.track(Pending { copy_id: c.id, side: c.side, tx: signed.clone(), signal_recv_ns: c.recv_ns, first_sent_ns: c.signed_ns, last_sent_ns: c.signed_ns, blockhash_slot: bh_slot, helius_tier: fee.tier });
+        self.tracker.track(Pending {
+            copy_id: c.id,
+            side: c.side,
+            tx: signed.clone(),
+            signal_recv_ns: c.recv_ns,
+            first_sent_ns: c.signed_ns,
+            last_sent_ns: c.signed_ns,
+            blockhash_slot: bh_slot,
+            helius_tier: fee.tier,
+        });
         self.io.send(c.id, signed, fee.tier);
         let sent = now_ns();
         self.metrics.record(Stage::RecvToSend, sent.saturating_sub(c.recv_ns));
@@ -744,7 +766,11 @@ impl<I: Io> Engine<I> {
                         c_finish(self, c, sol, mine.token_amount, net_fee, Some(tx.slot), Some(tx.signature), false, false);
                     }
                     other => {
-                        self.io.publish(BusEvent::Alert { level: AlertLevel::Warn, title: "Fill decode failed".into(), detail: format!("{} landed but could not be decoded: {other:?}", tx.signature) });
+                        self.io.publish(BusEvent::Alert {
+                            level: AlertLevel::Warn,
+                            title: "Fill decode failed".into(),
+                            detail: format!("{} landed but could not be decoded: {other:?}", tx.signature),
+                        });
                     }
                 }
             }
@@ -764,11 +790,21 @@ impl<I: Io> Engine<I> {
     fn fail(&mut self, c: &Copy, reason: &str, detail: String) {
         let tripped = self.risk.record_tx(false);
         self.metrics.inc(&format!("fail_{}", reason.to_lowercase()));
-        self.io.publish(BusEvent::Failed { leader_name: c.leader_name.clone(), mint: c.trade.mint.to_string(), side: c.side, reason: format!("{reason}: {detail}"), leader_sig: c.trade.signature.to_string() });
+        self.io.publish(BusEvent::Failed {
+            leader_name: c.leader_name.clone(),
+            mint: c.trade.mint.to_string(),
+            side: c.side,
+            reason: format!("{reason}: {detail}"),
+            leader_sig: c.trade.signature.to_string(),
+        });
         self.latency(c, None, None, None, reason);
         if tripped {
             self.risk.state.buys_paused = true;
-            self.io.publish(BusEvent::Alert { level: AlertLevel::Critical, title: "Circuit breaker".into(), detail: format!("{} consecutive failed txs: buys paused (exits continue)", self.cfg.risk.max_consecutive_failed_tx) });
+            self.io.publish(BusEvent::Alert {
+                level: AlertLevel::Critical,
+                title: "Circuit breaker".into(),
+                detail: format!("{} consecutive failed txs: buys paused (exits continue)", self.cfg.risk.max_consecutive_failed_tx),
+            });
         }
     }
 
@@ -1122,7 +1158,19 @@ fn c_finish<I: Io>(e: &mut Engine<I>, c: Copy, sol: u64, tokens: u64, fee_total:
             }
             let venue = c.plan.as_ref().map(|p| p.venue).unwrap_or(c.trade.venue);
             let lot_id = e.book.buy(
-                BuyFill { leader: c.leader, leader_name: c.leader_name.clone(), mint: c.trade.mint, venue, token_program: c.trade.token_program, decimals: c.trade.token_decimals, tokens, cost: sol, ts_ms: ts, shadow, leader_price },
+                BuyFill {
+                    leader: c.leader,
+                    leader_name: c.leader_name.clone(),
+                    mint: c.trade.mint,
+                    venue,
+                    token_program: c.trade.token_program,
+                    decimals: c.trade.token_decimals,
+                    tokens,
+                    cost: sol,
+                    ts_ms: ts,
+                    shadow,
+                    leader_price,
+                },
                 e.cfg.sizing.lot_mode,
             );
             if c.speculative {
@@ -1184,7 +1232,21 @@ fn c_finish<I: Io>(e: &mut Engine<I>, c: Copy, sol: u64, tokens: u64, fee_total:
         full_exit: c.full_exit,
     };
     e.io.publish(BusEvent::Filled(report));
-    e.latency(&c, my_slot, our_price, Some(fee_total), if shadow { if estimated { "shadow_estimated" } else { "shadow" } } else { "landed" });
+    e.latency(
+        &c,
+        my_slot,
+        our_price,
+        Some(fee_total),
+        if shadow {
+            if estimated {
+                "shadow_estimated"
+            } else {
+                "shadow"
+            }
+        } else {
+            "landed"
+        },
+    );
     // The leader sold (part of) this position while our buy was in flight.
     if c.side == Side::Buy && (c.leader_sold_after > 0.0 || (c.orphaned && e.cfg.mode.orphan_policy == OrphanPolicy::SellImmediately)) {
         let frac = if c.orphaned { 1.0 } else { c.leader_sold_after };

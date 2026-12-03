@@ -3,11 +3,7 @@ use mirror_common::ids::pk;
 use solana_sdk::pubkey::Pubkey;
 
 pub fn ata(owner: &Pubkey, mint: &Pubkey, token_program: &Pubkey) -> Pubkey {
-    Pubkey::find_program_address(
-        &[owner.as_ref(), token_program.as_ref(), mint.as_ref()],
-        &pk::ATA_PROGRAM(),
-    )
-    .0
+    Pubkey::find_program_address(&[owner.as_ref(), token_program.as_ref(), mint.as_ref()], &pk::ATA_PROGRAM()).0
 }
 
 pub fn pump_global(pump: &Pubkey) -> Pubkey {
@@ -52,11 +48,7 @@ pub fn pump_pool_authority(pump: &Pubkey, mint: &Pubkey) -> Pubkey {
 /// pool-authority PDA, quote = WSOL).
 pub fn pump_canonical_pool(amm: &Pubkey, pump: &Pubkey, mint: &Pubkey) -> Pubkey {
     let owner = pump_pool_authority(pump, mint);
-    Pubkey::find_program_address(
-        &[b"pool", &0u16.to_le_bytes(), owner.as_ref(), mint.as_ref(), pk::WSOL_MINT().as_ref()],
-        amm,
-    )
-    .0
+    Pubkey::find_program_address(&[b"pool", &0u16.to_le_bytes(), owner.as_ref(), mint.as_ref(), pk::WSOL_MINT().as_ref()], amm).0
 }
 
 #[cfg(test)]
@@ -68,10 +60,7 @@ mod tests {
     fn fee_config_seed_matches_idl_constant() {
         // pump.json lists fee_config seeds as ["fee_config", <32 const bytes>];
         // those bytes are the pump program id.
-        let idl_bytes: [u8; 32] = [
-            1, 86, 224, 246, 147, 102, 90, 207, 68, 219, 21, 104, 191, 23, 91, 170, 81, 137, 203, 151, 245,
-            210, 255, 59, 101, 93, 43, 182, 253, 109, 24, 176,
-        ];
+        let idl_bytes: [u8; 32] = [1, 86, 224, 246, 147, 102, 90, 207, 68, 219, 21, 104, 191, 23, 91, 170, 81, 137, 203, 151, 245, 210, 255, 59, 101, 93, 43, 182, 253, 109, 24, 176];
         assert_eq!(Pubkey::new_from_array(idl_bytes), pk::PUMP_CURVE());
     }
 

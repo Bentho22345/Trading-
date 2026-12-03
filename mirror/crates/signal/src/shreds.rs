@@ -269,7 +269,15 @@ mod tests {
                 p[65..73].copy_from_slice(&slot.to_le_bytes());
                 p[73..77].copy_from_slice(&(first_index + i as u32).to_le_bytes());
                 let last = i == chunks.len() - 1;
-                p[85] = if last { if last_in_slot { FLAG_LAST_IN_SLOT } else { FLAG_DATA_COMPLETE } } else { 0 };
+                p[85] = if last {
+                    if last_in_slot {
+                        FLAG_LAST_IN_SLOT
+                    } else {
+                        FLAG_DATA_COMPLETE
+                    }
+                } else {
+                    0
+                };
                 let size = (DATA_HEADER_END + c.len()) as u16;
                 p[86..88].copy_from_slice(&size.to_le_bytes());
                 p.extend_from_slice(c);

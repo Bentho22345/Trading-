@@ -134,7 +134,10 @@ fn main() -> Result<()> {
         }
         "totp-setup" => {
             let s = mirror_api::totp::new_secret();
-            println!("Add this to your authenticator app, then store the secret as MIRROR_TOTP_SECRET\n(systemd: LoadCredentialEncrypted / Environment file with mode 600):\n\nsecret: {s}\nuri:    {}", mirror_api::totp::otpauth_uri(&s));
+            println!(
+                "Add this to your authenticator app, then store the secret as MIRROR_TOTP_SECRET\n(systemd: LoadCredentialEncrypted / Environment file with mode 600):\n\nsecret: {s}\nuri:    {}",
+                mirror_api::totp::otpauth_uri(&s)
+            );
             Ok(())
         }
         other => {
@@ -185,11 +188,7 @@ fn scout(a: Args) -> Result<()> {
         }
         names = cands.into_iter().filter(|c| names.iter().any(|(w, _)| *w == c.address)).map(|c| (c.address, c.label)).collect();
     }
-    let p = Params {
-        bankroll_lamports: (c.sizing.fixed_bankroll_sol * 1e9) as u64,
-        max_trade_lamports: (c.sizing.max_trade_sol * 1e9) as u64,
-        ..Params::default()
-    };
+    let p = Params { bankroll_lamports: (c.sizing.fixed_bankroll_sol * 1e9) as u64, max_trade_lamports: (c.sizing.max_trade_sol * 1e9) as u64, ..Params::default() };
     let reports: Vec<_> = names.iter().map(|(w, l)| mirror_scout::score(w, l, &trades, &p, a.days, now)).collect();
     print!("{}", mirror_scout::render(&reports));
     Ok(())
@@ -322,7 +321,14 @@ fn run(a: Args) -> Result<()> {
 
     // ---- execution ----
     let senders = if live {
-        Some(Arc::new(Senders::new(cfg.exec.senders.clone(), &cfg.exec.helius_sender_url, helius_key.as_deref(), rpc_url.clone(), (!cfg.exec.jito_url.is_empty()).then(|| cfg.exec.jito_url.clone()), cfg.exec.mev_protect)?))
+        Some(Arc::new(Senders::new(
+            cfg.exec.senders.clone(),
+            &cfg.exec.helius_sender_url,
+            helius_key.as_deref(),
+            rpc_url.clone(),
+            (!cfg.exec.jito_url.is_empty()).then(|| cfg.exec.jito_url.clone()),
+            cfg.exec.mev_protect,
+        )?))
     } else {
         None
     };

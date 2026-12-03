@@ -52,15 +52,37 @@ impl BondingCurve {
             complete: r.bool()?,
             ..Default::default()
         };
-        if let Some(v) = r.pubkey() { c.creator = v } else { return Some(c) }
-        if let Some(v) = r.bool() { c.is_mayhem_mode = v } else { return Some(c) }
-        if let Some(v) = r.bool() { c.is_cashback_coin = v } else { return Some(c) }
-        if let Some(v) = r.pubkey() { c.quote_mint_raw = v } else { return Some(c) }
-        if let Some(v) = r.u64() { c.creator_fee_bps = v }
+        if let Some(v) = r.pubkey() {
+            c.creator = v
+        } else {
+            return Some(c);
+        }
+        if let Some(v) = r.bool() {
+            c.is_mayhem_mode = v
+        } else {
+            return Some(c);
+        }
+        if let Some(v) = r.bool() {
+            c.is_cashback_coin = v
+        } else {
+            return Some(c);
+        }
+        if let Some(v) = r.pubkey() {
+            c.quote_mint_raw = v
+        } else {
+            return Some(c);
+        }
+        if let Some(v) = r.u64() {
+            c.creator_fee_bps = v
+        }
         Some(c)
     }
     pub fn quote_mint(&self) -> Pubkey {
-        if self.quote_mint_raw == Pubkey::default() { pk::WSOL_MINT() } else { self.quote_mint_raw }
+        if self.quote_mint_raw == Pubkey::default() {
+            pk::WSOL_MINT()
+        } else {
+            self.quote_mint_raw
+        }
     }
     pub fn is_sol_curve(&self) -> bool {
         self.quote_mint() == pk::WSOL_MINT()
@@ -345,13 +367,8 @@ mod tests {
 
     #[test]
     fn v3_layout() {
-        let ctx = CurveCtx {
-            program: pk::PUMP_CURVE(),
-            fee_program: pk::PUMP_FEES(),
-            mint: Pubkey::new_unique(),
-            base_token_program: pk::TOKEN_2022_PROGRAM(),
-            buyback_fee_recipient: Pubkey::new_unique(),
-        };
+        let ctx =
+            CurveCtx { program: pk::PUMP_CURVE(), fee_program: pk::PUMP_FEES(), mint: Pubkey::new_unique(), base_token_program: pk::TOKEN_2022_PROGRAM(), buyback_fee_recipient: Pubkey::new_unique() };
         let u = Pubkey::new_unique();
         let ix = ix_buy_exact_quote_in_v3(&ctx, &u, 7, 9);
         assert_eq!(ix.accounts.len(), 17);
@@ -424,10 +441,29 @@ impl TradeEventData {
         let creator_fee_bps = r.u64()?;
         let creator_fee = r.u64()?;
         let mut e = TradeEventData {
-            mint, sol_amount, token_amount, is_buy, user, virtual_sol_reserves, virtual_token_reserves,
-            real_sol_reserves, real_token_reserves, fee_bps, fee, creator, creator_fee_bps, creator_fee,
-            ix_name: String::new(), mayhem_mode: false, cashback_fee_bps: 0, cashback: 0, buyback_fee_bps: 0, buyback_fee: 0,
-            quote_mint: None, virtual_quote_reserves: None, real_quote_reserves: None,
+            mint,
+            sol_amount,
+            token_amount,
+            is_buy,
+            user,
+            virtual_sol_reserves,
+            virtual_token_reserves,
+            real_sol_reserves,
+            real_token_reserves,
+            fee_bps,
+            fee,
+            creator,
+            creator_fee_bps,
+            creator_fee,
+            ix_name: String::new(),
+            mayhem_mode: false,
+            cashback_fee_bps: 0,
+            cashback: 0,
+            buyback_fee_bps: 0,
+            buyback_fee: 0,
+            quote_mint: None,
+            virtual_quote_reserves: None,
+            real_quote_reserves: None,
         };
         // Newer fields: parse what is there; stop cleanly at EOF.
         let rest = (|| -> Option<()> {
@@ -486,9 +522,5 @@ impl TradeEventData {
 
 /// All pump TradeEvents in an executed tx (inner instructions).
 pub fn trade_events(tx: &mirror_common::tx::TxView, program: &Pubkey) -> Vec<TradeEventData> {
-    tx.all_instructions()
-        .into_iter()
-        .filter(|(ix, _)| tx.key(ix.program_idx) == Some(program))
-        .filter_map(|(ix, _)| TradeEventData::parse(&ix.data))
-        .collect()
+    tx.all_instructions().into_iter().filter(|(ix, _)| tx.key(ix.program_idx) == Some(program)).filter_map(|(ix, _)| TradeEventData::parse(&ix.data)).collect()
 }

@@ -41,14 +41,70 @@ const fn f(key: &'static str, label: &'static str, secret: bool, placeholder: &'
 
 pub fn catalog() -> Vec<KindSpec> {
     vec![
-        KindSpec { kind: "helius", label: "Helius", help: "API key for LaserStream gRPC, Sender, WebSockets and RPC.", fields: vec![f("api_key", "API key", true, "paste Helius API key")], applies: "restart", env: Some("HELIUS_API_KEY"), verified: true },
-        KindSpec { kind: "rpc", label: "RPC (any provider)", help: "Extra JSON-RPC endpoint used off the hot path (reconcile, tests). Include the key in the URL if your provider needs it.", fields: vec![f("url", "RPC URL", true, "https://…")], applies: "restart", env: None, verified: true },
-        KindSpec { kind: "jupiter", label: "Jupiter", help: "API key for the /build fallback route (non-native venues).", fields: vec![f("api_key", "API key", true, "paste Jupiter API key")], applies: "restart", env: Some("JUPITER_API_KEY"), verified: true },
-        KindSpec { kind: "telegram", label: "Telegram bot", help: "Bot token plus YOUR numeric user id (the bot ignores everyone else).", fields: vec![f("bot_token", "Bot token", true, "123456:ABC…"), f("allowed_user_id", "Your user id", false, "12345678"), f("chat_id", "Chat id", false, "12345678")], applies: "restart", env: Some("TELEGRAM_BOT_TOKEN"), verified: false },
-        KindSpec { kind: "laserstream", label: "LaserStream gRPC", help: "Regional endpoint (uses the Helius key).", fields: vec![f("endpoint", "Endpoint", false, "https://laserstream-mainnet-ewr.helius-rpc.com")], applies: "restart", env: None, verified: true },
+        KindSpec {
+            kind: "helius",
+            label: "Helius",
+            help: "API key for LaserStream gRPC, Sender, WebSockets and RPC.",
+            fields: vec![f("api_key", "API key", true, "paste Helius API key")],
+            applies: "restart",
+            env: Some("HELIUS_API_KEY"),
+            verified: true,
+        },
+        KindSpec {
+            kind: "rpc",
+            label: "RPC (any provider)",
+            help: "Extra JSON-RPC endpoint used off the hot path (reconcile, tests). Include the key in the URL if your provider needs it.",
+            fields: vec![f("url", "RPC URL", true, "https://…")],
+            applies: "restart",
+            env: None,
+            verified: true,
+        },
+        KindSpec {
+            kind: "jupiter",
+            label: "Jupiter",
+            help: "API key for the /build fallback route (non-native venues).",
+            fields: vec![f("api_key", "API key", true, "paste Jupiter API key")],
+            applies: "restart",
+            env: Some("JUPITER_API_KEY"),
+            verified: true,
+        },
+        KindSpec {
+            kind: "telegram",
+            label: "Telegram bot",
+            help: "Bot token plus YOUR numeric user id (the bot ignores everyone else).",
+            fields: vec![f("bot_token", "Bot token", true, "123456:ABC…"), f("allowed_user_id", "Your user id", false, "12345678"), f("chat_id", "Chat id", false, "12345678")],
+            applies: "restart",
+            env: Some("TELEGRAM_BOT_TOKEN"),
+            verified: false,
+        },
+        KindSpec {
+            kind: "laserstream",
+            label: "LaserStream gRPC",
+            help: "Regional endpoint (uses the Helius key).",
+            fields: vec![f("endpoint", "Endpoint", false, "https://laserstream-mainnet-ewr.helius-rpc.com")],
+            applies: "restart",
+            env: None,
+            verified: true,
+        },
         KindSpec { kind: "jito", label: "Jito block engine", help: "Optional extra sender.", fields: vec![f("url", "URL", false, "https://…")], applies: "restart", env: None, verified: false },
-        KindSpec { kind: "shreds", label: "Shred feed (UDP)", help: "Bind address and multicast group from your shred provider. TODO_VERIFY against the provider's docs.", fields: vec![f("bind", "Bind", false, "0.0.0.0:20000"), f("multicast_group", "Multicast group", false, "provider value")], applies: "restart", env: None, verified: false },
-        KindSpec { kind: "custom", label: "Custom API", help: "Any other HTTP API you want to keep and test. Stored only; nothing in the bot calls it.", fields: vec![f("name", "Name", false, "my-api"), f("url", "URL", false, "https://…"), f("header_name", "Auth header", false, "x-api-key"), f("header_value", "Auth value", true, "secret")], applies: "stored only", env: None, verified: false },
+        KindSpec {
+            kind: "shreds",
+            label: "Shred feed (UDP)",
+            help: "Bind address and multicast group from your shred provider. TODO_VERIFY against the provider's docs.",
+            fields: vec![f("bind", "Bind", false, "0.0.0.0:20000"), f("multicast_group", "Multicast group", false, "provider value")],
+            applies: "restart",
+            env: None,
+            verified: false,
+        },
+        KindSpec {
+            kind: "custom",
+            label: "Custom API",
+            help: "Any other HTTP API you want to keep and test. Stored only; nothing in the bot calls it.",
+            fields: vec![f("name", "Name", false, "my-api"), f("url", "URL", false, "https://…"), f("header_name", "Auth header", false, "x-api-key"), f("header_value", "Auth value", true, "secret")],
+            applies: "stored only",
+            env: None,
+            verified: false,
+        },
     ]
 }
 
@@ -126,12 +182,7 @@ fn redact(s: &str) -> String {
 }
 
 pub async fn rpc_call(url: &str, method: &str, params: Value) -> Result<Value, String> {
-    let r = client()
-        .post(url)
-        .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
-        .send()
-        .await
-        .map_err(|e| redact(&e.without_url().to_string()))?;
+    let r = client().post(url).json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})).send().await.map_err(|e| redact(&e.without_url().to_string()))?;
     let status = r.status();
     let v: Value = r.json().await.map_err(|_| format!("HTTP {status}: not JSON"))?;
     if let Some(e) = v.get("error") {
@@ -197,7 +248,11 @@ pub async fn test(kind: &str, fields: &BTreeMap<String, String>, helius_rpc_base
             match req.send().await {
                 Ok(r) => {
                     let st = r.status();
-                    if st.is_success() { Ok(format!("HTTP {st}")) } else { Err(format!("HTTP {st}")) }
+                    if st.is_success() {
+                        Ok(format!("HTTP {st}"))
+                    } else {
+                        Err(format!("HTTP {st}"))
+                    }
                 }
                 Err(e) => Err(e.without_url().to_string()),
             }

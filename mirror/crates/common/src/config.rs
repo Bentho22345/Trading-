@@ -135,12 +135,7 @@ pub struct ModeCfg {
 
 impl Default for ModeCfg {
     fn default() -> Self {
-        Self {
-            run_mode: RunMode::Shadow,
-            signal_mode: SignalMode::ConfirmedSignal,
-            orphan_policy: OrphanPolicy::SellImmediately,
-            shadow_landing_slots: 1,
-        }
+        Self { run_mode: RunMode::Shadow, signal_mode: SignalMode::ConfirmedSignal, orphan_policy: OrphanPolicy::SellImmediately, shadow_landing_slots: 1 }
     }
 }
 
@@ -426,13 +421,7 @@ pub struct ApiCfg {
 
 impl Default for ApiCfg {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            bind: "127.0.0.1:8787".into(),
-            totp_secret_env: "MIRROR_TOTP_SECRET".into(),
-            session_hours: 12,
-            static_dir: "services/web".into(),
-        }
+        Self { enabled: true, bind: "127.0.0.1:8787".into(), totp_secret_env: "MIRROR_TOTP_SECRET".into(), session_hours: 12, static_dir: "services/web".into() }
     }
 }
 
@@ -488,13 +477,7 @@ pub struct KeysCfg {
 
 impl Default for KeysCfg {
     fn default() -> Self {
-        Self {
-            source: KeySource::None,
-            credential_name: "mirror-hot-wallet".into(),
-            file_path: String::new(),
-            wallet_pubkey: String::new(),
-            sweep_cold_address: String::new(),
-        }
+        Self { source: KeySource::None, credential_name: "mirror-hot-wallet".into(), file_path: String::new(), wallet_pubkey: String::new(), sweep_cold_address: String::new() }
     }
 }
 
@@ -608,11 +591,7 @@ impl MirrorConfig {
         if e.max_tip_sol > 0.1 {
             bail!("exec.max_tip_sol above 0.1 SOL is refused as a likely typo");
         }
-        for (n, v) in [
-            ("slippage_buy_bps", e.slippage_buy_bps),
-            ("slippage_sell_bps", e.slippage_sell_bps),
-            ("emergency_sell_slippage_bps", e.emergency_sell_slippage_bps),
-        ] {
+        for (n, v) in [("slippage_buy_bps", e.slippage_buy_bps), ("slippage_sell_bps", e.slippage_sell_bps), ("emergency_sell_slippage_bps", e.emergency_sell_slippage_bps)] {
             if v > 9_900 {
                 bail!("exec.{n} must be < 9900");
             }
@@ -630,10 +609,7 @@ impl MirrorConfig {
             bail!("api.bind must not listen on all interfaces; bind to 127.0.0.1 or a Tailscale IP");
         }
         let p = &self.programs;
-        for v in [
-            &p.pump_curve, &p.pump_amm, &p.pump_fees, &p.raydium_launchlab, &p.raydium_cpmm,
-            &p.raydium_amm_v4, &p.meteora_dbc, &p.meteora_damm_v2, &p.meteora_damm_v1, &p.jupiter_v6,
-        ] {
+        for v in [&p.pump_curve, &p.pump_amm, &p.pump_fees, &p.raydium_launchlab, &p.raydium_cpmm, &p.raydium_amm_v4, &p.meteora_dbc, &p.meteora_damm_v2, &p.meteora_damm_v1, &p.jupiter_v6] {
             crate::ids::parse_pk(v).context("programs")?;
         }
         Ok(())
@@ -647,10 +623,7 @@ impl MirrorConfig {
         if !HOT_SECTIONS.contains(&section) {
             bail!("section {section:?} is not live-settable (allowed: {HOT_SECTIONS:?})");
         }
-        let table = doc
-            .get_mut(section)
-            .and_then(|t| t.as_table_mut())
-            .context("unknown section")?;
+        let table = doc.get_mut(section).and_then(|t| t.as_table_mut()).context("unknown section")?;
         let old = table.get(field).cloned().with_context(|| format!("unknown key {key}"))?;
         let new_v = match &old {
             toml::Value::Float(_) => toml::Value::Float(value.parse().context("expected number")?),
@@ -661,14 +634,7 @@ impl MirrorConfig {
                 _ => bail!("expected true/false"),
             }),
             toml::Value::String(_) => toml::Value::String(value.to_string()),
-            toml::Value::Array(_) => toml::Value::Array(
-                value
-                    .split(',')
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                    .map(|s| toml::Value::String(s.to_string()))
-                    .collect(),
-            ),
+            toml::Value::Array(_) => toml::Value::Array(value.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).map(|s| toml::Value::String(s.to_string())).collect()),
             _ => bail!("key {key} cannot be set from the phone"),
         };
         table.insert(field.to_string(), new_v);
@@ -793,10 +759,7 @@ mod tests {
 
     #[test]
     fn leaders_parse() {
-        let l = LeadersFile::parse(
-            "[[leader]]\nname = \"Alpha\"\naddress = \"6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P\"\nw_mult = 1.5\n",
-        )
-        .unwrap();
+        let l = LeadersFile::parse("[[leader]]\nname = \"Alpha\"\naddress = \"6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P\"\nw_mult = 1.5\n").unwrap();
         assert_eq!(l[0].w_mult, 1.5);
         assert!(LeadersFile::parse("[[leader]]\nname = \"x\"\naddress = \"bad\"\n").is_err());
     }

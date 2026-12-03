@@ -115,10 +115,24 @@ impl Db {
         self.conn.execute(
             "INSERT OR IGNORE INTO leader_trades VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
             params![
-                t.signature.to_string(), t.leader.to_string(), leader_name, t.mint.to_string(), t.side.as_str(), t.venue.as_str(),
-                t.sol_amount as i64, t.token_amount as i64, t.token_decimals, t.leader_sol_pre as i64, t.leader_token_pre as i64,
-                t.leader_token_post as i64, t.slot as i64, t.tx_index.map(|x| x as i64), source,
-                format!("{:?}", t.precision).to_lowercase(), t.routed, wall_ms()
+                t.signature.to_string(),
+                t.leader.to_string(),
+                leader_name,
+                t.mint.to_string(),
+                t.side.as_str(),
+                t.venue.as_str(),
+                t.sol_amount as i64,
+                t.token_amount as i64,
+                t.token_decimals,
+                t.leader_sol_pre as i64,
+                t.leader_token_pre as i64,
+                t.leader_token_post as i64,
+                t.slot as i64,
+                t.tx_index.map(|x| x as i64),
+                source,
+                format!("{:?}", t.precision).to_lowercase(),
+                t.routed,
+                wall_ms()
             ],
         )?;
         Ok(())
@@ -126,9 +140,7 @@ impl Db {
 
     /// Recorded leader trades since `ts_ms` (scout input), oldest first.
     pub fn leader_trades_since(&self, ts_ms: i64) -> Result<Vec<LeaderTradeRow>> {
-        let mut st = self.conn.prepare(
-            "SELECT leader, leader_name, mint, side, venue, sol_lamports, tokens, leader_sol_pre, slot, ts_ms FROM leader_trades WHERE ts_ms >= ?1 ORDER BY slot, ts_ms",
-        )?;
+        let mut st = self.conn.prepare("SELECT leader, leader_name, mint, side, venue, sol_lamports, tokens, leader_sol_pre, slot, ts_ms FROM leader_trades WHERE ts_ms >= ?1 ORDER BY slot, ts_ms")?;
         let rows = st.query_map([ts_ms], |r| {
             Ok(LeaderTradeRow {
                 leader: r.get(0)?,
@@ -151,8 +163,16 @@ impl Db {
         self.conn.execute(
             "INSERT INTO copies (ts_ms, leader_sig, leader, side, outcome, slot_delta, tracking_error_bps, recv_to_send_ns, fee_ratio, json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![
-                wall_ms(), r.leader_sig, r.leader, r.side.map(|s| s.as_str()), r.outcome, r.slot_delta, r.tracking_error_bps,
-                first_send.map(|t| t.saturating_sub(r.t_recv_ns) as i64), r.fee_ratio, serde_json::to_string(r)?
+                wall_ms(),
+                r.leader_sig,
+                r.leader,
+                r.side.map(|s| s.as_str()),
+                r.outcome,
+                r.slot_delta,
+                r.tracking_error_bps,
+                first_send.map(|t| t.saturating_sub(r.t_recv_ns) as i64),
+                r.fee_ratio,
+                serde_json::to_string(r)?
             ],
         )?;
         Ok(())
@@ -191,15 +211,16 @@ impl Db {
                 Ok(())
             }
             BusEvent::Alert { level, title, detail } => {
-                let lvl = match level { AlertLevel::Info => "info", AlertLevel::Warn => "warn", AlertLevel::Critical => "critical" };
+                let lvl = match level {
+                    AlertLevel::Info => "info",
+                    AlertLevel::Warn => "warn",
+                    AlertLevel::Critical => "critical",
+                };
                 self.conn.execute("INSERT INTO alerts (ts_ms, level, title, detail) VALUES (?1,?2,?3,?4)", params![wall_ms(), lvl, title, detail])?;
                 Ok(())
             }
             BusEvent::SourceRace { signature, winner, arrivals } => {
-                self.conn.execute(
-                    "INSERT OR IGNORE INTO source_race VALUES (?1,?2,?3,?4)",
-                    params![signature, winner.as_str(), serde_json::to_string(arrivals)?, wall_ms()],
-                )?;
+                self.conn.execute("INSERT OR IGNORE INTO source_race VALUES (?1,?2,?3,?4)", params![signature, winner.as_str(), serde_json::to_string(arrivals)?, wall_ms()])?;
                 Ok(())
             }
             BusEvent::ConfigChanged { key, old, new, actor } => self.audit(actor, "config_set", &format!("{key}: {old} -> {new}")),
@@ -315,11 +336,35 @@ mod tests {
 
     fn fill() -> FillReport {
         FillReport {
-            shadow: true, side: Side::Buy, leader_name: "a".into(), leader: "L".into(), mint: "M".into(), venue: Venue::PumpCurve,
-            routed: false, leader_sol: 1.0, leader_fraction: 0.1, my_sol: 0.1, my_tokens: 5, token_decimals: 6, my_fraction: 0.05,
-            bankroll_sol: 2.0, leader_slot: 1, my_slot: Some(2), slot_delta: Some(1), detect_to_send_us: Some(900),
-            source: SourceKind::Grpc, entry_delta_pct: Some(1.0), fees_sol: 0.001, fee_ratio: 0.01, leader_sig: "S".into(),
-            my_sig: None, pnl_sol: None, pnl_pct: None, leader_pnl_pct: None, hold_secs: None, full_exit: false,
+            shadow: true,
+            side: Side::Buy,
+            leader_name: "a".into(),
+            leader: "L".into(),
+            mint: "M".into(),
+            venue: Venue::PumpCurve,
+            routed: false,
+            leader_sol: 1.0,
+            leader_fraction: 0.1,
+            my_sol: 0.1,
+            my_tokens: 5,
+            token_decimals: 6,
+            my_fraction: 0.05,
+            bankroll_sol: 2.0,
+            leader_slot: 1,
+            my_slot: Some(2),
+            slot_delta: Some(1),
+            detect_to_send_us: Some(900),
+            source: SourceKind::Grpc,
+            entry_delta_pct: Some(1.0),
+            fees_sol: 0.001,
+            fee_ratio: 0.01,
+            leader_sig: "S".into(),
+            my_sig: None,
+            pnl_sol: None,
+            pnl_pct: None,
+            leader_pnl_pct: None,
+            hold_secs: None,
+            full_exit: false,
         }
     }
 

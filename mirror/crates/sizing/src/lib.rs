@@ -172,7 +172,11 @@ pub fn tracking_error_bps(side_buy: bool, leader_price: f64, our_price: f64) -> 
         return 0.0;
     }
     let r = our_price / leader_price - 1.0;
-    if side_buy { r * 10_000.0 } else { -r * 10_000.0 }
+    if side_buy {
+        r * 10_000.0
+    } else {
+        -r * 10_000.0
+    }
 }
 
 pub fn fmt_sol(l: u64) -> String {
@@ -189,16 +193,7 @@ mod tests {
     }
 
     fn input(spent: u64, basis: u64) -> BuyInput {
-        BuyInput {
-            leader_spent: spent,
-            leader_basis: basis,
-            w_mult: 1.0,
-            bankroll: 2_000_000_000,
-            spendable: 2_000_000_000,
-            cap_room: u64::MAX,
-            est_fixed_costs: 100_000,
-            entry_premium_pct: None,
-        }
+        BuyInput { leader_spent: spent, leader_basis: basis, w_mult: 1.0, bankroll: 2_000_000_000, spendable: 2_000_000_000, cap_room: u64::MAX, est_fixed_costs: 100_000, entry_premium_pct: None }
     }
 
     #[test]

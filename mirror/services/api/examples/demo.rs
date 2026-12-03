@@ -34,10 +34,45 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move {
         let mut i = 0u64;
         loop {
-            let _ = b2.send(BusEvent::Status(StatusSnapshot { run_mode: "shadow".into(), signal_mode: "ConfirmedSignal".into(), bankroll_sol: 2.0, free_sol: 1.6, open_positions: 1, realized_today_sol: 0.042, sources: vec![SourceStatus { source: "grpc".into(), healthy: true, last_slot: 1000 + i, lag_slots: 0, wins: 12, arrivals: 12 }], ..Default::default() }));
-            let _ = b2.send(BusEvent::Positions { positions: vec![PositionView { lot_id: "L1".into(), leader_name: "alpha".into(), leader: "Alpha111".into(), mint: "Mint1111111111111111111111111111111111111pump".into(), venue: Venue::PumpCurve, tokens: 1_000_000, decimals: 6, cost_sol: 0.2, value_sol: Some(0.25), realized_sol: 0.0, unrealized_sol: Some(0.05), opened_ms: 0, shadow: true }] });
+            let _ = b2.send(BusEvent::Status(StatusSnapshot {
+                run_mode: "shadow".into(),
+                signal_mode: "ConfirmedSignal".into(),
+                bankroll_sol: 2.0,
+                free_sol: 1.6,
+                open_positions: 1,
+                realized_today_sol: 0.042,
+                sources: vec![SourceStatus { source: "grpc".into(), healthy: true, last_slot: 1000 + i, lag_slots: 0, wins: 12, arrivals: 12 }],
+                ..Default::default()
+            }));
+            let _ = b2.send(BusEvent::Positions {
+                positions: vec![PositionView {
+                    lot_id: "L1".into(),
+                    leader_name: "alpha".into(),
+                    leader: "Alpha111".into(),
+                    mint: "Mint1111111111111111111111111111111111111pump".into(),
+                    venue: Venue::PumpCurve,
+                    tokens: 1_000_000,
+                    decimals: 6,
+                    cost_sol: 0.2,
+                    value_sol: Some(0.25),
+                    realized_sol: 0.0,
+                    unrealized_sol: Some(0.05),
+                    opened_ms: 0,
+                    shadow: true,
+                }],
+            });
             if i % 3 == 0 {
-                let _ = b2.send(BusEvent::Detected { leader_name: "alpha".into(), leader: "A".into(), side: Side::Buy, mint: "Mint1111111111111111111111111111111111111pump".into(), venue: Venue::PumpCurve, sol: 1.2, slot: 1000 + i, source: SourceKind::Grpc, signature: "sig".into() });
+                let _ = b2.send(BusEvent::Detected {
+                    leader_name: "alpha".into(),
+                    leader: "A".into(),
+                    side: Side::Buy,
+                    mint: "Mint1111111111111111111111111111111111111pump".into(),
+                    venue: Venue::PumpCurve,
+                    sol: 1.2,
+                    slot: 1000 + i,
+                    source: SourceKind::Grpc,
+                    signature: "sig".into(),
+                });
             }
             if i % 5 == 0 {
                 let _ = b2.send(BusEvent::Skipped { leader_name: "alpha".into(), mint: "MayhemMint".into(), side: Side::Buy, reason: "MAYHEM_COIN".into(), detail: "".into(), leader_sig: "s".into() });

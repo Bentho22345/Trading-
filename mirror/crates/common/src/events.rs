@@ -71,54 +71,16 @@ pub struct PositionView {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BusEvent {
-    Detected {
-        leader_name: String,
-        leader: String,
-        side: Side,
-        mint: String,
-        venue: Venue,
-        sol: f64,
-        slot: u64,
-        source: SourceKind,
-        signature: String,
-    },
+    Detected { leader_name: String, leader: String, side: Side, mint: String, venue: Venue, sol: f64, slot: u64, source: SourceKind, signature: String },
     Filled(FillReport),
-    Skipped {
-        leader_name: String,
-        mint: String,
-        side: Side,
-        reason: String,
-        detail: String,
-        leader_sig: String,
-    },
-    Failed {
-        leader_name: String,
-        mint: String,
-        side: Side,
-        reason: String,
-        leader_sig: String,
-    },
-    Alert {
-        level: AlertLevel,
-        title: String,
-        detail: String,
-    },
-    Positions {
-        positions: Vec<PositionView>,
-    },
+    Skipped { leader_name: String, mint: String, side: Side, reason: String, detail: String, leader_sig: String },
+    Failed { leader_name: String, mint: String, side: Side, reason: String, leader_sig: String },
+    Alert { level: AlertLevel, title: String, detail: String },
+    Positions { positions: Vec<PositionView> },
     Status(StatusSnapshot),
     Latency(LatencyRecord),
-    SourceRace {
-        signature: String,
-        winner: SourceKind,
-        arrivals: Vec<(SourceKind, u64)>,
-    },
-    ConfigChanged {
-        key: String,
-        old: String,
-        new: String,
-        actor: String,
-    },
+    SourceRace { signature: String, winner: SourceKind, arrivals: Vec<(SourceKind, u64)> },
+    ConfigChanged { key: String, old: String, new: String, actor: String },
 }
 
 impl BusEvent {
@@ -202,20 +164,42 @@ pub struct LatencyRecord {
 pub enum Command {
     PauseBuys,
     ResumeBuys,
-    PauseLeader { name: String },
-    ResumeLeader { name: String },
-    Set { key: String, value: String },
+    PauseLeader {
+        name: String,
+    },
+    ResumeLeader {
+        name: String,
+    },
+    Set {
+        key: String,
+        value: String,
+    },
     /// Stop all new buys immediately (exits keep mirroring).
     Kill,
     /// Market-exit every position.
     PanicSell,
     /// Sell a fraction (0..=1) of one lot.
-    SellLot { lot_id: String, fraction: f64 },
-    SetMode { mode: String, confirmation: Option<String> },
-    SetNotifyLevel { level: String },
+    SellLot {
+        lot_id: String,
+        fraction: f64,
+    },
+    SetMode {
+        mode: String,
+        confirmation: Option<String>,
+    },
+    SetNotifyLevel {
+        level: String,
+    },
     /// Start tracking a wallet. `copy = false` → watch only (no trades).
-    AddLeader { name: String, address: String, w_mult: f64, copy: bool },
-    RemoveLeader { name: String },
+    AddLeader {
+        name: String,
+        address: String,
+        w_mult: f64,
+        copy: bool,
+    },
+    RemoveLeader {
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

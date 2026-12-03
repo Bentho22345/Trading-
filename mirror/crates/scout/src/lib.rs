@@ -210,7 +210,11 @@ pub fn score(wallet: &str, label: &str, trades: &[Trade], p: &Params, window_day
     let mut by_slot: BTreeMap<(&str, u64), (bool, bool)> = BTreeMap::new();
     for x in &t {
         let e = by_slot.entry((x.mint.as_str(), x.slot)).or_default();
-        if x.side == Side::Buy { e.0 = true } else { e.1 = true }
+        if x.side == Side::Buy {
+            e.0 = true
+        } else {
+            e.1 = true
+        }
     }
     let same_slot = by_slot.values().filter(|(b, s)| *b && *s).count();
     if same_slot > 0 {
@@ -230,7 +234,15 @@ pub fn score(wallet: &str, label: &str, trades: &[Trade], p: &Params, window_day
     let f2 = followability(&rts, p, 2);
     let copyable = rts.len() >= 5 && f1 > 0 && !flags.iter().any(|f| f.starts_with("bot-like") || f.starts_with("possible copier-bait"));
     let ratio = if f0 > 0 { f1 as f64 / f0 as f64 } else { 0.0 };
-    let suggested_w_mult = if !copyable { 0.0 } else if ratio >= 0.7 { 1.0 } else if ratio >= 0.3 { 0.5 } else { 0.25 };
+    let suggested_w_mult = if !copyable {
+        0.0
+    } else if ratio >= 0.7 {
+        1.0
+    } else if ratio >= 0.3 {
+        0.5
+    } else {
+        0.25
+    };
     Report {
         wallet: wallet.into(),
         label: label.into(),
@@ -271,7 +283,10 @@ pub fn render(reports: &[Report]) -> String {
     s.push_str("\n# leaders.toml suggestions\n");
     for x in r.iter().filter(|x| x.copyable) {
         let name = if x.label.is_empty() { x.wallet[..6].to_string() } else { x.label.replace('"', "") };
-        s.push_str(&format!("[[leader]]\nname = \"{name}\"\naddress = \"{}\"\nw_mult = {}\npaused = false\nnotes = \"scout {}d: follow+1 {:+.3} SOL\"\n\n", x.wallet, x.suggested_w_mult, x.window_days, x.follow_pnl_1_sol));
+        s.push_str(&format!(
+            "[[leader]]\nname = \"{name}\"\naddress = \"{}\"\nw_mult = {}\npaused = false\nnotes = \"scout {}d: follow+1 {:+.3} SOL\"\n\n",
+            x.wallet, x.suggested_w_mult, x.window_days, x.follow_pnl_1_sol
+        ));
     }
     s
 }
