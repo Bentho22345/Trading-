@@ -21,7 +21,7 @@ import logging
 import os
 import random
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from typing import Any, Awaitable, Callable
 
 import httpx
@@ -45,6 +45,7 @@ class Endpoints:
         self.custom_http: str | None = None
         self.custom_ws: str | None = None
         self.custom_tx_ws: str | None = None                # a Geyser-backed websocket with transactionSubscribe (Triton, QuickNode…)
+        self.backup_http: str | None = None                 # a second RPC (Connectors → Backup RPC): lookups and sends race on it
 
     @property
     def ws(self) -> str:
@@ -61,6 +62,14 @@ class Endpoints:
         if self.helius_key:
             return os.environ.get("HELIUS_RPC_URL") or f"https://mainnet.helius-rpc.com/?api-key={self.helius_key}"
         return os.environ.get("SOLANA_RPC_URL") or "https://api.mainnet-beta.solana.com"
+
+    @property
+    def lookup_urls(self) -> list[str]:
+        """Every RPC worth asking for a transaction: lookups race on all of them and the first answer wins."""
+        urls = [self.custom_http, self.backup_http,
+                (os.environ.get("HELIUS_RPC_URL") or f"https://mainnet.helius-rpc.com/?api-key={self.helius_key}") if self.helius_key else None]
+        out = [u for i, u in enumerate(urls) if u and u not in urls[:i]]
+        return out or [self.http]
 
     @property
     def public(self) -> bool:
@@ -108,14 +117,21 @@ def trades_from_logs(logs: list[str]) -> list[dict[str, Any]]:
 def parse_tx(tx: dict[str, Any] | None, wallet: str) -> dict[str, Any] | None:
     """What `wallet` bought or sold in this transaction, from its balance changes (works for any DEX or router).
     Returns None for anything that isn't a SOL <-> token swap by that wallet."""
-    if not tx or not tx.get("meta") or tx["meta"].get("err") is not None:
-        return None
+    return parse_tx_why(tx, wallet)[0]
+
+
+def parse_tx_why(tx: dict[str, Any] | None, wallet: str) -> tuple[dict[str, Any] | None, str]:
+    """parse_tx, plus why a transaction didn't count as a trade (shown on the Health page)."""
+    if not tx or not tx.get("meta"):
+        return None, "transaction not readable"
+    if tx["meta"].get("err") is not None:
+        return None, "failed on chain"
     meta, msg = tx["meta"], (tx.get("transaction") or {}).get("message") or {}
     keys = [k["pubkey"] if isinstance(k, dict) else k for k in msg.get("accountKeys") or []]
     la = meta.get("loadedAddresses") or {}
     keys += list(la.get("writable") or []) + list(la.get("readonly") or [])
     if wallet not in keys:
-        return None
+        return None, "wallet not in this transaction"
     i = keys.index(wallet)
     pre, post = meta.get("preBalances") or [], meta.get("postBalances") or []
     sol = ((post[i] - pre[i]) / 1e9) if i < len(pre) and i < len(post) else 0.0
@@ -133,20 +149,21 @@ def parse_tx(tx: dict[str, Any] | None, wallet: str) -> dict[str, Any] | None:
             held.setdefault(b["mint"], [0.0, 0.0])[0 if sign < 0 else 1] += amt
     sol += deltas.pop(WSOL, 0.0)                                    # wrapped SOL counts as SOL
     if any(abs(deltas.get(s, 0.0)) > 1e-9 for s in STABLES):
-        return None                                                 # a stablecoin leg: not a memecoin copy signal
+        return None, "stablecoin swap (USDC/USDT)"                  # a stablecoin leg: not a memecoin copy signal
     cands = [(m, d) for m, d in deltas.items() if abs(d) > 1e-12]
     if not cands:
-        return None
+        return None, (f"only SOL moved ({sol:+.4f}) — a transfer, fee or tip, no token" if abs(sol) > 1e-6 else "no SOL or token change for this wallet")
     mint, d = max(cands, key=lambda kv: abs(kv[1]))
     if d > 0 and sol < -1e-6:
         side, sol_amt = "buy", -sol
     elif d < 0 and sol > 1e-6:
         side, sol_amt = "sell", sol
     else:
-        return None
+        return None, (f"token {'in' if d > 0 else 'out'} with SOL {sol:+.6f} — a transfer/airdrop, not a swap" if abs(sol) <= 1e-6 else
+                      f"token and SOL moved the same way ({d:+.2f} tok, {sol:+.4f} SOL)")
     before, after = held.get(mint, [None, None])
     return {"mint": mint, "side": side, "sol": sol_amt, "tokens": abs(d), "price_sol": sol_amt / abs(d) if d else None,
-            "block_time": tx.get("blockTime"), "wallet_sol_before": sol_before, "tokens_before": before, "tokens_after": after}
+            "block_time": tx.get("blockTime"), "wallet_sol_before": sol_before, "tokens_before": before, "tokens_after": after}, "ok"
 
 
 class ChainWatcher:
@@ -163,7 +180,14 @@ class ChainWatcher:
         self.rid = 100
         self._stop = False
         self.http = httpx.AsyncClient(timeout=10)
-        self.stats = {"notifications": 0, "trades": 0, "tx_lookups": 0, "tx_misses": 0, "reconnects": 0, "rate_limited": 0}
+        self.stats = {"notifications": 0, "trades": 0, "tx_lookups": 0, "tx_misses": 0, "reconnects": 0, "rate_limited": 0,
+                      "not_trades": 0, "from_poll": 0}
+        self.misses: deque[dict[str, Any]] = deque(maxlen=40)   # transactions that didn't count as trades, and why
+        self.why: dict[str, int] = {}
+        self.handled = Seen(20000)                          # signatures already decoded or looked up (poller skips them)
+        self.last_sig: dict[str, str] = {}                  # newest signature the poller has seen per wallet
+        self.lookup_ms: deque[float] = deque(maxlen=200)    # notification → trade read from the transaction
+        self._poll_now = asyncio.Event()
         self.limited_at = 0.0                               # last time the RPC said 429 (everything optional backs off)
         self.slot = 0                                       # the newest slot the node has told us about (slotSubscribe)
         self.lag_ms: list[float] = []                       # how far behind the chain each wallet notification arrived
@@ -217,6 +241,7 @@ class ChainWatcher:
                     ws_health.ok()
                     backoff = 1.0
                     await self._send({"jsonrpc": "2.0", "id": 1, "method": "slotSubscribe"})
+                    self._poll_now.set()                        # catch up on anything traded while we were disconnected
                     await self.sync(self.want_wallets, self.want_mints)
                     async for raw in ws:
                         ws_health.messages += 1
@@ -265,6 +290,8 @@ class ChainWatcher:
         slot = ((params.get("result") or {}).get("context") or {}).get("slot")
         if kind == "wallet" and slot and self.slot:
             self.lag_ms = (self.lag_ms + [max(0.0, (self.slot - slot) * 400.0)])[-200:]
+        if kind == "wallet" and sig and not self.handled.add(sig):
+            return                                          # the poller already looked this one up
         events = trades_from_logs(v.get("logs") or [])
         now = time.time()
         for t in events:                                    # every pump.fun trade in it is also a fresh price for that coin
@@ -281,44 +308,113 @@ class ChainWatcher:
         if not mine and sig:
             asyncio.get_running_loop().create_task(self._lookup(addr, sig, now, slot))
 
-    async def _lookup(self, wallet: str, sig: str, t0: float, slot: int | None = None) -> None:
+    async def _get_tx(self, sig: str) -> dict[str, Any] | None:
+        """getTransaction on every RPC at once; the first one that has it wins."""
+        async def one(url: str) -> dict[str, Any] | None:
+            r = await self.http.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "getTransaction",
+                                                "params": [sig, {"encoding": "jsonParsed", "commitment": "confirmed",
+                                                                 "maxSupportedTransactionVersion": 0}]}, timeout=4)
+            if r.status_code == 429 or '"code":429' in r.text[:300].replace(" ", ""):
+                self.stats["rate_limited"] += 1
+                self.limited_at = time.time()
+                return None
+            return r.json().get("result")
+        tasks = [asyncio.ensure_future(one(u)) for u in self.ep.lookup_urls]
+        try:
+            for fut in asyncio.as_completed(tasks):
+                try:
+                    tx = await fut
+                except (httpx.HTTPError, ValueError):
+                    continue
+                if tx:
+                    return tx
+            return None
+        finally:
+            for t in tasks:
+                t.cancel()
+
+    async def _lookup(self, wallet: str, sig: str, t0: float, slot: int | None = None, source: str = "chain-tx") -> None:
         """Not a pump.fun curve trade: read the transaction to see what the wallet swapped (any DEX)."""
         self.stats["tx_lookups"] += 1
         tx = None
-        fast = (0.1, 0.15, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1.0, 1.5)   # paid node: a "processed" tx is fetchable within ~0.5 s
-        gentle = (0.4, 0.6, 0.8, 1.2, 1.8, 2.5, 4.0)                          # public node: fewer calls, or it rate-limits us
-        for delay in (gentle if self.ep.public else fast):
+        fast = (0.05, 0.1, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1.0, 1.5, 2.0)   # paid node: fetchable within ~0.5 s
+        gentle = (0.4, 0.6, 0.8, 1.2, 1.8, 2.5, 4.0)                                  # public node: fewer calls
+        for delay in ((0.0,) if source == "chain-poll" else ()) + (gentle if self.ep.public else fast):
             await asyncio.sleep(delay)
-            try:
-                r = await self.http.post(self.ep.http, json={"jsonrpc": "2.0", "id": 1, "method": "getTransaction",
-                                                             "params": [sig, {"encoding": "jsonParsed", "commitment": "confirmed",
-                                                                              "maxSupportedTransactionVersion": 0}]})
-                if r.status_code == 429 or "429" in r.text[:200]:
-                    self.stats["rate_limited"] += 1
-                    self.limited_at = time.time()
-                    await asyncio.sleep(1.0)
-                    continue
-                tx = r.json().get("result")
-            except (httpx.HTTPError, ValueError):
-                tx = None
+            if time.time() - self.limited_at < 1.0:
+                await asyncio.sleep(1.0)
+            tx = await self._get_tx(sig)
             if tx:
                 break
-        p = parse_tx(tx, wallet)
+        p, why = parse_tx_why(tx, wallet)
         if not p:
             if tx is None:
                 self.stats["tx_misses"] += 1
+                why = "not found on the RPC in time (dropped or very slow node)"
+            else:
+                self.stats["not_trades"] += 1
+            key = why.split(" (")[0].split(" —")[0]
+            self.why[key] = self.why.get(key, 0) + 1
+            self.misses.appendleft({"ts": time.time(), "wallet": wallet, "sig": sig, "why": why, "source": source})
             return
         self.stats["trades"] += 1
+        if source == "chain-poll":
+            self.stats["from_poll"] += 1
+        self.lookup_ms.append((time.time() - t0) * 1000)
         await self.on_trade({"wallet": wallet, "sig": sig, "mint": p["mint"], "side": p["side"], "sol": p["sol"], "tokens": p["tokens"],
                              "price_sol": p["price_sol"], "mcap_sol": (p["price_sol"] or 0) * 1e9 or None, "vsol": None,
-                             "source": "chain-tx", "detected": t0, "pool": "dex", "wallet_sol_before": p["wallet_sol_before"],
+                             "source": source, "detected": t0, "pool": "dex", "wallet_sol_before": p["wallet_sol_before"],
                              "tokens_before": p["tokens_before"], "tokens_after": p["tokens_after"], "slot": slot or tx.get("slot")})
+
+    async def poll_loop(self) -> None:
+        """Backup for the websocket: every wallet's latest signatures are fetched on a timer (and right after a reconnect);
+        any transaction the websocket never delivered is looked up like a notification. Nothing a wallet does is lost."""
+        i = 0
+        while not self._stop:
+            try:
+                await asyncio.wait_for(self._poll_now.wait(), 15.0 if self.ep.public else 2.0)
+            except asyncio.TimeoutError:
+                pass
+            self._poll_now.clear()
+            ws = sorted(self.want_wallets)
+            if not ws or time.time() - self.limited_at < 30:
+                continue
+            batch = ws if len(ws) <= 10 else [ws[(i + k) % len(ws)] for k in range(10)]
+            i += len(batch)
+            await asyncio.gather(*(self._poll_wallet(w) for w in batch), return_exceptions=True)
+
+    async def _poll_wallet(self, wallet: str) -> None:
+        params: dict[str, Any] = {"limit": 25, "commitment": "confirmed"}
+        if self.last_sig.get(wallet):
+            params["until"] = self.last_sig[wallet]
+        r = await self.http.post(self.ep.lookup_urls[0], json={"jsonrpc": "2.0", "id": 1, "method": "getSignaturesForAddress",
+                                                               "params": [wallet, params]}, timeout=5)
+        if r.status_code == 429:
+            self.stats["rate_limited"] += 1
+            self.limited_at = time.time()
+            return
+        rows = r.json().get("result") or []
+        if not rows:
+            return
+        first = wallet not in self.last_sig
+        self.last_sig[wallet] = rows[0]["signature"]
+        if first:                                            # the first look just sets the starting point
+            for x in rows:
+                self.handled.add(x["signature"])
+            return
+        now = time.time()
+        for x in reversed(rows):                             # oldest first, so buys come before their sells
+            if x.get("err") is None and self.handled.add(x["signature"]):
+                asyncio.get_running_loop().create_task(self._lookup(wallet, x["signature"], now, x.get("slot"), "chain-poll"))
 
     def snapshot(self) -> dict[str, Any]:
         return {"connected": self.ws is not None, "endpoint": self.ep.safe(self.url_now or self.ep.ws),
                 "wallets_watched": sum(1 for k, _ in self.by_addr if k == "wallet"),
                 "coins_watched": sum(1 for k, _ in self.by_addr if k == "mint"), **self.stats,
                 "lag_ms_p50": round(sorted(self.lag_ms)[len(self.lag_ms) // 2]) if self.lag_ms else None,
+                "lookup_ms_p50": round(sorted(self.lookup_ms)[len(self.lookup_ms) // 2]) if self.lookup_ms else None,
+                "lookup_rpcs": len(self.ep.lookup_urls), "why": dict(sorted(self.why.items(), key=lambda kv: -kv[1])),
+                "misses": list(self.misses)[:20],
                 "last_error": ws_health.last_error_msg if ws_health.last_error and ws_health.last_error > (ws_health.last_ok or 0) else None}
 
 

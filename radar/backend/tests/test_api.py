@@ -11,7 +11,7 @@ def test_copy_trader_api():
         h = c.get("/api/healthz").json()
         assert h["ok"] and "copy" in h and h["copy"]["mode"] == "off"
         ids = [x["id"] for x in c.get("/api/connectors").json()["connectors"]]
-        assert ids == ["pumpportal", "helius", "rpc", "telegram_bot", "ntfy", "discord", "email"]
+        assert ids == ["pumpportal", "helius", "rpc", "rpc_backup", "senders", "jito", "telegram_bot", "ntfy", "discord", "email"]
         assert c.post("/api/copy/wallets", json={"address": "nope"}).status_code == 400
         assert c.post("/api/copy/wallets", json={"address": W, "label": "whale", "size_sol": 0.25}).json()["label"] == "whale"
         bulk = c.post("/api/copy/wallets/bulk", json={"text": f"alpha: {'AAAAA' + '1' * 39}\n{'BBBB' + '2' * 40} beta\nnot a wallet"}).json()

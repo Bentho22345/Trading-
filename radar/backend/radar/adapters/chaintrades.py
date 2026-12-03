@@ -21,7 +21,7 @@ from ..health import Health, register
 from .stream import Stream
 
 log = logging.getLogger("radar.chaintrades")
-health = register(Health("chaintrades", "stream", "pump.fun trades decoded from Solana logs (free fallback for PumpPortal trades)"))
+health = (Health("chaintrades", "stream", "pump.fun trades decoded from Solana logs (free fallback for PumpPortal trades)"))
 health.stale_after = 120
 
 PUMP_PROGRAM = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"

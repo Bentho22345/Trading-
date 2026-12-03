@@ -86,6 +86,16 @@ how long they usually hold (⚡ = mostly flips under 30 s), their usual result. 
 - **Host near the validators.** Settings shows the round trip to your RPC; over ~60 ms, run the service in Frankfurt,
   Amsterdam or New York (on Render the region is fixed at creation: create the service again with region Frankfurt, copy
   your Connectors keys over, then delete the old one), or pick an RPC endpoint in your server's region.
+- **Backup RPC** (Connectors → Backup RPC): every transaction lookup and every real send races all your RPCs; the first
+  answer wins, so one slow or dropped node never costs a copy.
+- **Fast senders** (Connectors → Fast senders: Helius Sender `https://sender.helius-rpc.com/fast` needs no key, tip ≥ 0.001;
+  Nozomi / NextBlock with their key). Radar puts the tip *inside* the swap transaction and sprays it to every sender, your
+  RPCs and Jito at once.
+- **Jito region** (Connectors → Jito block engine): the block engine nearest your server, plus an auth key if you have one.
+- **Backup poller**: every wallet's latest signatures are re-checked every 2 s (15 s on the public node) and right after a
+  websocket reconnect, so a trade the websocket dropped is still copied (source "chain-poll").
+- **Health → "Wallet transactions that weren't trades"** lists every transaction of a copied wallet that wasn't copied,
+  with the reason (transfer, failed, stablecoin swap, not found on the RPC…) and a Solscan link.
 - The **Speed checklist** on Settings shows which of these are on.
 
 ## Connectors
@@ -96,6 +106,9 @@ how long they usually hold (⚡ = mostly flips under 30 s), their usual result. 
 | PumpPortal | Fastest pump.fun / PumpSwap copy signals; price stream for held coins |
 | Helius | Reliable websocket + RPC for the watcher (all DEXes) and for sending |
 | Custom RPC | Your own node (QuickNode, Triton, …) — the biggest speed upgrade; takes priority |
+| Backup RPC | A second node; lookups and sends race on all of them |
+| Fast senders | Helius Sender / Nozomi / NextBlock — tip inside the swap, sprayed to all at once |
+| Jito block engine | Region and optional auth key for Jito sends |
 | Telegram / ntfy / Discord | Phone alerts on every real copy, exit and error |
 | Email | Password resets |
 

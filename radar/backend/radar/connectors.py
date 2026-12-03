@@ -135,6 +135,42 @@ async def t_rpc(v: dict[str, str]) -> str:
     return f"RPC answered (slot {r.json().get('result')}) — trades are sent and wallets watched through it"
 
 
+async def t_backup_rpc(v: dict[str, str]) -> str:
+    url = v.get("http_url", "").strip()
+    if not url.startswith("https://"):
+        raise ValueError("The endpoint must start with https://")
+    t0 = time.perf_counter()
+    r = await _post(url, json={"jsonrpc": "2.0", "id": 1, "method": "getSlot"})
+    _need(r, "")
+    return f"Backup RPC answered in {(time.perf_counter() - t0) * 1000:.0f} ms — lookups and sends now race on it too"
+
+
+async def t_senders(v: dict[str, str]) -> str:
+    urls = [u.strip() for u in re.split(r"[\s,]+", v.get("urls", "")) if u.strip()]
+    if not urls or not all(u.startswith("https://") for u in urls):
+        raise ValueError("Paste one or more https:// send endpoints (comma or newline separated)")
+    tip = float(v.get("tip_sol") or 0.001)
+    if not 0.00001 <= tip <= 0.05:
+        raise ValueError("Tip must be between 0.00001 and 0.05 SOL")
+    return f"{len(urls)} sender(s) saved · tip ◎{tip} inside each real swap · every real copy is sprayed to them at once"
+
+
+async def t_jito(v: dict[str, str]) -> str:
+    base = jito_base(v.get("region"))
+    r = await _post(f"{base}/api/v1/bundles", json={"jsonrpc": "2.0", "id": 1, "method": "getTipAccounts", "params": []},
+                    headers={"x-jito-auth": v["auth_key"]} if v.get("auth_key") else None)
+    _need(r, "")
+    return f"Jito block engine {base.split('//')[1]} answered — turn Jito on in Settings → Execution"
+
+
+def jito_base(region: str | None) -> str:
+    reg = (region or "mainnet").strip().lower().replace(" ", "")
+    if reg.startswith("https://"):
+        return reg.rstrip("/")
+    known = ("mainnet", "amsterdam", "frankfurt", "ny", "tokyo", "slc", "london", "dublin", "singapore")
+    return f"https://{reg if reg in known else 'mainnet'}.block-engine.jito.wtf"
+
+
 CATALOG: list[Connector] = [
     Connector("pumpportal", "PumpPortal", "Speed", "key",
               "PumpPortal's websocket pushes your wallets' pump.fun and PumpSwap trades the moment they land — the fastest way to see "
@@ -161,6 +197,29 @@ CATALOG: list[Connector] = [
                Field("tx_ws_url", "Transaction-stream WSS (Geyser / Enhanced WebSocket with transactionSubscribe — optional, fastest)",
                      env="RADAR_TX_WS_URL", optional=True)],
               t_rpc, "chainws"),
+    Connector("rpc_backup", "Backup RPC (race)", "Speed", "key",
+              "A second Solana node. Every transaction lookup and every real send goes to all your RPCs at once and the first answer "
+              "wins — one slow or dropped node no longer costs you a copy.",
+              "Raced transaction lookups + sends", 2, None,
+              "Paste the HTTPS endpoint of a second provider (e.g. Helius as main, QuickNode / Triton / Shyft as backup).", "your plan",
+              [Field("http_url", "HTTPS endpoint", env="RADAR_BACKUP_RPC_URL")], t_backup_rpc),
+    Connector("senders", "Fast senders (Helius Sender, Nozomi, …)", "Speed", "key",
+              "Landing services that forward your transaction straight to the current block leader (and Jito). Radar puts the tip "
+              "inside each real swap and sprays it to every sender, your RPCs and Jito at once — the first to land wins.",
+              "Real copies land sooner (trading-wallet route)", 2, "https://www.helius.dev/docs/sending-transactions/sender",
+              "Paste send URLs, comma or newline separated — e.g. https://sender.helius-rpc.com/fast (no key needed; tip ≥ 0.001 SOL) "
+              "or your Nozomi / NextBlock URL with its key. Set the tip in SOL.",
+              "the tip per real trade",
+              [Field("urls", "Send endpoint URLs", env="RADAR_SENDER_URLS"),
+               Field("tip_sol", "Tip per trade (SOL, e.g. 0.001)", secret=False, env="RADAR_SENDER_TIP_SOL", optional=True)], t_senders),
+    Connector("jito", "Jito block engine", "Speed", "key",
+              "Pick the Jito region nearest your server and (optionally) your Jito auth key for higher rate limits. Used when Jito "
+              "is on (Settings → Execution).",
+              "Jito sends and bundles", 2, "https://docs.jito.wtf/lowlatencytxnsend/",
+              "Region: mainnet (auto), amsterdam, frankfurt, ny, tokyo, slc, london, dublin or singapore — or a full https URL. "
+              "Auth key: only if Jito gave you one.", "free (tips per trade)",
+              [Field("region", "Region", secret=False, env="JITO_REGION"), Field("auth_key", "Auth key (optional)", env="JITO_AUTH_KEY", optional=True)],
+              t_jito),
     Connector("telegram_bot", "Telegram alert bot", "Alerts", "key", "Pings your phone on every real-money copy, exit and error.",
               "Alerts", 2, "https://t.me/BotFather",
               "Message @BotFather → /newbot → copy the token. Open your new bot and press Start, then paste the token here and click "

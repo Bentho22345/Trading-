@@ -157,7 +157,7 @@ class PumpPortal(Stream):
             await self.send({"method": "subscribeTokenTrade", "keys": sorted(add)})
 
 
-alt_health = register(Health("pumpalt", "stream", "Alternate PumpPortal-compatible trade feed (free fallback, e.g. pumpdev.io)"))
+alt_health = (Health("pumpalt", "stream", "Alternate PumpPortal-compatible trade feed (free fallback, e.g. pumpdev.io)"))
 alt_health.stale_after = 120
 
 

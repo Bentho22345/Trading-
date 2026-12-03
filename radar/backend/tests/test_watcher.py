@@ -111,3 +111,80 @@ def test_endpoints_prefer_custom_then_helius_then_public():
     assert "helius" in ep.ws and "helius" in ep.http
     ep.custom_http, ep.custom_ws = "https://my.node/x?token=1", "wss://my.node/x?token=1"
     assert ep.ws.startswith("wss://my.node") and ep.http.startswith("https://my.node") and Endpoints.safe(ep.ws) == "wss://my.node/x"
+
+
+def test_every_non_trade_gets_a_reason():
+    from radar.watcher import parse_tx_why
+    w = "Leader" + "9" * 38
+    assert parse_tx_why(None, w) == (None, "transaction not readable")
+    failed = _tx(w, 10.0, 9.999995, None, 5)
+    failed["meta"]["err"] = {"InstructionError": [0, "Custom"]}
+    assert parse_tx_why(failed, w)[1] == "failed on chain"
+    assert parse_tx_why(_tx("Other" + "1" * 39, 1, 1, None, 5), w)[1] == "wallet not in this transaction"
+    assert parse_tx_why(_tx(w, 5.0, 4.0, 0, 0), w)[1].startswith("only SOL moved")
+    assert parse_tx_why(_tx(w, 5.0, 4.999995, None, 5_000_000), w)[1].startswith("token in with SOL")   # only the fee: airdrop
+    assert parse_tx_why(_tx(w, 10.0, 8.999995, None, 5_000_000), w)[1] == "ok"
+
+
+class _Resp:
+    def __init__(self, body, status=200):
+        import json as _j
+        self.status_code, self._b, self.text = status, body, _j.dumps(body)
+
+    def json(self):
+        return self._b
+
+
+def test_lookups_race_every_rpc_and_the_first_answer_wins():
+    ep = Endpoints()
+    ep.custom_http, ep.backup_http = "https://slow.example", "https://fast.example"
+    w = "Leader" + "9" * 38
+    tx = _tx(w, 10.0, 8.999995, None, 5_000_000)
+    calls = []
+
+    async def post(url, json=None, timeout=None):
+        calls.append(url)
+        if "slow" in url:
+            await asyncio.sleep(5)
+            return _Resp({"result": None})
+        return _Resp({"result": tx})
+
+    async def go():
+        cw = ChainWatcher(ep, None, None)
+        cw.http.post = post
+        t0 = asyncio.get_running_loop().time()
+        got = await cw._get_tx("sig1")
+        return got, asyncio.get_running_loop().time() - t0
+    got, took = asyncio.run(go())
+    assert got is tx and took < 1 and set(calls) == {"https://slow.example", "https://fast.example"}
+
+
+def test_backup_poller_catches_what_the_websocket_missed():
+    ep = Endpoints()
+    ep.custom_http = "https://rpc.example"
+    w = "Leader" + "9" * 38
+    tx = _tx(w, 10.0, 8.999995, None, 5_000_000)
+    pages = [[{"signature": "old1", "err": None}],
+             [{"signature": "new2", "err": None, "slot": 9}, {"signature": "bad", "err": {"x": 1}}, {"signature": "seen", "err": None}]]
+    trades = []
+
+    async def post(url, json=None, timeout=None):
+        if json["method"] == "getSignaturesForAddress":
+            return _Resp({"result": pages.pop(0)})
+        return _Resp({"result": tx})
+
+    async def on_trade(t):
+        trades.append(t)
+
+    async def go():
+        cw = ChainWatcher(ep, on_trade, None)
+        cw.http.post = post
+        await cw._poll_wallet(w)                 # first look: just the starting point, nothing copied
+        assert trades == [] and cw.last_sig[w] == "old1"
+        cw.handled.add("seen")                   # the websocket already delivered this one
+        await cw._poll_wallet(w)
+        await asyncio.sleep(0.1)
+        return cw
+    cw = asyncio.run(go())
+    assert [t["sig"] for t in trades] == ["new2"] and trades[0]["source"] == "chain-poll" and trades[0]["side"] == "buy"
+    assert cw.stats["from_poll"] == 1 and cw.last_sig[w] == "new2"

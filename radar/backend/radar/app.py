@@ -101,8 +101,18 @@ async def lifespan(app: FastAPI):
         elif cid == "rpc":
             ep.custom_http, ep.custom_ws = vals.get("http_url") or None, vals.get("ws_url") or None
             ep.custom_tx_ws = vals.get("tx_ws_url") or None
+        elif cid == "rpc_backup":
+            ep.backup_http = vals.get("http_url") or None
+        elif cid == "senders":
+            import re as _re
+            S.wallet.senders = [u for u in _re.split(r"[\s,]+", vals.get("urls") or "") if u.startswith("https://")]
+            S.wallet.tip_sol = float(vals.get("tip_sol") or 0.001)
+        elif cid == "jito":
+            from .connectors import jito_base
+            S.wallet.jito_base = jito_base(vals.get("region")) if vals.get("region") else S.wallet.jito_base
+            S.wallet.jito_auth = vals.get("auth_key") or None
     S.connectors.listeners.append(on_change)
-    for cid in ("helius", "rpc", "pumpportal"):
+    for cid in ("helius", "rpc", "pumpportal", "rpc_backup", "senders", "jito"):
         await on_change(cid, await S.connectors.values(cid))
 
     jobs = [S.copy.run(), loop_lag_monitor(), guard.disk_loop(S.db, str(settings.db_path)), guard.memory_loop(S),
@@ -204,7 +214,8 @@ async def healthz() -> dict[str, Any]:
 async def health() -> dict[str, Any]:
     ct = S.copy
     return {"now": time.time(), "uptime_s": time.time() - STARTED, "adapters": [h.snapshot() for h in REGISTRY.values()],
-            "loop_lag_ms": LAG["ms"], "ui_clients": len(hub.clients), "watch": (await ct.snapshot(light=True))["watch"]}
+            "loop_lag_ms": LAG["ms"], "ui_clients": len(hub.clients), **{k: v for k, v in (await ct.snapshot(light=True)).items()
+                                                                          if k in ("watch", "speed", "stats", "jito", "mode")}}
 
 
 # ---------------- connectors ----------------

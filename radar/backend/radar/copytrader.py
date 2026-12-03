@@ -178,7 +178,8 @@ class CopyTrader:
     async def run(self) -> None:
         """Background: the watcher, prices, the pumpportal stream, the safety-exit tick, balances and equity snapshots."""
         await self.load()
-        tasks = [asyncio.create_task(self.chain.run()), asyncio.create_task(self.prices.poll_loop()), asyncio.create_task(self.htx.run())]
+        tasks = [asyncio.create_task(self.chain.run()), asyncio.create_task(self.prices.poll_loop()), asyncio.create_task(self.htx.run()),
+                 asyncio.create_task(self.chain.poll_loop())]
         await self.refresh_leader_balances()
         for p in list(self.open.values()):
             asyncio.get_running_loop().create_task(self._sync_bag((p["wallet"], p["mint"]), 0))
@@ -627,7 +628,10 @@ class CopyTrader:
                 "helius": bool(self.ep.helius_key), "tx_stream": bool(self.htx.available), "tx_stream_url": bool(self.htx.url),
                 "pumpportal_stream": bool(pp.get("enabled")) and bool(pp.get("connected")), "route": self.route(),
                 "jito": self.c["exec"]["jito"], "priority_fee_sol": self.c["exec"]["priority_fee_sol"],
-                "region": os.environ.get("RADAR_REGION") or os.environ.get("RENDER_REGION")}
+                "region": os.environ.get("RADAR_REGION") or os.environ.get("RENDER_REGION"),
+                "lookup_rpcs": len(self.ep.lookup_urls), "backup_rpc": bool(self.ep.backup_http),
+                "senders": len(getattr(self.wallet, "senders", []) or []), "lookup_ms": self.chain.snapshot().get("lookup_ms_p50"),
+                "backup_poll": True}
 
     async def refresh_leader_balances(self, only: list[str] | None = None) -> None:
         """Every followed wallet's SOL balance (one call per 100), for sizing copies by the share of their money they spend."""

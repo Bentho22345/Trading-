@@ -12,7 +12,8 @@ type Cfg = {
 type Overview = { settings: Cfg; demo_balance: number; trading_wallet: { pubkey: string | null; sol: number | null; payout: string | null }; password_set: boolean;
   route: 'lightning' | 'local'; lightning: { key: boolean; pubkey: string | null; sol: number | null };
   speed: { rpc_ms: number | null; chain_lag_ms: number | null; custom_rpc: boolean; helius: boolean; tx_stream: boolean; tx_stream_url: boolean;
-    pumpportal_stream: boolean; route: string; jito: boolean; priority_fee_sol: number; region: string | null };
+    pumpportal_stream: boolean; route: string; jito: boolean; priority_fee_sol: number; region: string | null;
+    lookup_rpcs?: number; backup_rpc?: boolean; senders?: number; lookup_ms?: number | null };
   jito: { bundles: number; bundle_errors: number; last_error: string | null } | null };
 
 export default function SettingsPage() {
@@ -154,6 +155,8 @@ function Speed({ s }: { s: Overview['speed'] }) {
   const items: [boolean, string, string][] = [
     [s.custom_rpc || s.helius, 'Paid RPC / Helius', s.custom_rpc ? 'your own node is used first' : s.helius ? 'Helius is used' : 'public node — slow and drops notifications. Connectors → Custom RPC or Helius'],
     [s.tx_stream, 'Full-transaction stream', s.tx_stream ? 'on — every wallet trade arrives complete, no lookup' : s.tx_stream_url ? 'your plan refused transactionSubscribe' : 'add a Geyser / Enhanced WebSocket URL (Connectors → Custom RPC) or a Helius plan that has it'],
+    [!!s.backup_rpc, 'Backup RPC (raced)', s.backup_rpc ? `on — lookups and sends race ${s.lookup_rpcs} RPCs, first answer wins` : 'add a second provider (Connectors → Backup RPC) so one slow node never costs a copy'],
+    [(s.senders ?? 0) > 0, 'Fast senders', (s.senders ?? 0) > 0 ? `${s.senders} sender(s) — tip inside each real swap, sprayed everywhere at once` : 'Connectors → Fast senders (e.g. Helius Sender, no key needed) — real trades land sooner'],
     [s.pumpportal_stream, 'PumpPortal live trades', s.pumpportal_stream ? 'on — fastest pump.fun signal' : 'needs a PumpPortal key whose linked wallet holds ≥ 0.02 SOL'],
     [s.route === 'lightning', 'Lightning route', s.route === 'lightning' ? 'on' : 'add a PumpPortal key for one-call sends'],
     [s.jito, 'Jito landing', s.jito ? 'on' : 'turn on above to land in the next block more often'],
@@ -163,6 +166,8 @@ function Speed({ s }: { s: Overview['speed'] }) {
   return (
     <Card title="Speed checklist">
       {s.chain_lag_ms != null && <p className="num text-[12px] text-white/60">Wallet notifications arrive ~{s.chain_lag_ms} ms behind the chain.</p>}
+      {s.lookup_ms != null && <p className="num text-[12px] text-white/60">Non-pump.fun trades are read ~{s.lookup_ms} ms after the notification (a full-transaction stream makes this 0).</p>}
+      <p className="text-[12px] text-white/50">A backup poller re-checks every wallet every 2 s, so a trade the websocket drops is still copied.</p>
       <ul className="space-y-1.5 text-[12.5px]">
         {items.map(([ok, name, why]) => (
           <li key={name} className="flex gap-2"><span className={ok ? 'text-up' : 'text-warn'}>{ok ? '✓' : '○'}</span><b className="w-56 shrink-0 font-semibold">{name}</b><span className="text-white/50">{why}</span></li>

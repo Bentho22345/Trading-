@@ -27,11 +27,59 @@ from . import secrets
 from .health import Health, register
 
 log = logging.getLogger("radar.wallet")
-exec_h = register(Health("trade_exec", "rest", "Autopilot trade execution (PumpPortal local tx / Jupiter + your RPC)"))
+exec_h = register(Health("trade_exec", "rest", "Copy trade execution (Lightning / PumpPortal local tx / Jupiter + your RPC / Jito)"))
 exec_h.stale_after = 86400
 WSOL = "So11111111111111111111111111111111111111112"
 LAMPORTS = 1_000_000_000
-JITO_URL = os.environ.get("JITO_BLOCK_ENGINE_URL", "https://mainnet.block-engine.jito.wtf/api/v1/bundles")
+JITO_BASE = os.environ.get("JITO_BLOCK_ENGINE_URL", "https://mainnet.block-engine.jito.wtf")
+SYSTEM_PROGRAM = "11111111111111111111111111111111"
+MAX_TX = 1232
+
+
+def inject_tip(raw_unsigned: bytes, lamports: int, tip_account: str) -> bytes | None:
+    """Add a SOL transfer to `tip_account` (paid by the fee payer) inside an unsigned v0 swap transaction, so the swap itself
+    carries the tip that Jito / Helius Sender / other fast senders require. The new account goes at the end of the writable
+    non-signers; every account index after it (including address-lookup-table ones) shifts by one. Returns None when the
+    transaction isn't v0 or would get too big — then it's sent as it is."""
+    from solders.instruction import CompiledInstruction
+    from solders.message import MessageHeader, MessageV0
+    from solders.pubkey import Pubkey
+    from solders.transaction import VersionedTransaction
+    tx = VersionedTransaction.from_bytes(raw_unsigned)
+    msg = tx.message
+    if not isinstance(msg, MessageV0):
+        return None
+    keys = list(msg.account_keys)
+    h = msg.header
+    tip = Pubkey.from_string(tip_account)
+    if tip in keys:
+        return None
+    at = len(keys) - h.num_readonly_unsigned_accounts             # end of the writable non-signers
+    keys.insert(at, tip)
+
+    def shift(i: int) -> int:
+        return i + 1 if i >= at else i
+    sysp = Pubkey.from_string(SYSTEM_PROGRAM)
+    ro = h.num_readonly_unsigned_accounts
+    if sysp in keys:
+        sys_i = keys.index(sysp)
+        extra = None
+    else:                                                        # program ids must be static keys: append it read-only
+        sys_i = len(keys)
+        keys.append(sysp)
+        ro += 1
+        extra = sys_i                                            # lookup-table indices after it shift once more
+
+    def remap(i: int) -> int:
+        j = shift(i)
+        return j + 1 if extra is not None and j >= extra else j
+    ixs = [CompiledInstruction(remap(ix.program_id_index), ix.data, bytes(remap(a) for a in ix.accounts)) for ix in msg.instructions]
+    data = (2).to_bytes(4, "little") + int(lamports).to_bytes(8, "little")
+    ixs.append(CompiledInstruction(sys_i, data, bytes([0, keys.index(tip)])))
+    hdr = MessageHeader(h.num_required_signatures, h.num_readonly_signed_accounts, ro)
+    new = MessageV0(hdr, keys, msg.recent_blockhash, ixs, list(msg.address_table_lookups))
+    out = bytes(VersionedTransaction.populate(new, list(tx.signatures)))
+    return out if len(out) <= MAX_TX else None
 JITO_TIP_ACCOUNTS = [                                    # Jito's published tip accounts (refreshed from getTipAccounts when reachable)
     "96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5", "HFqU5x63VTqvQss8hp11i4wVV8bD44PvwucfZ2bU7gRe",
     "Cw8CFyM9FkoMi7K7Crf6HNQqf4uEMzpKw6QNghXLvLkY", "ADaUMid9yfUytqMBgopwjb2DTLSokTSzL1zt6iGPaS49",
@@ -81,6 +129,12 @@ class Chain:
         res = await self.rpc("getLatestBlockhash", [{"commitment": "confirmed"}])
         return res["value"]["blockhash"]
 
+    def extra_send_urls(self) -> list[str]:
+        """Other RPCs to send through at the same time (Helius / backup RPC besides the main one)."""
+        if self.ep is None:
+            return []
+        return [u for u in getattr(self.ep, "lookup_urls", []) if u != self.url]
+
     async def send(self, raw: bytes) -> str:
         return await self.rpc("sendTransaction", [base64.b64encode(raw).decode(), {"encoding": "base64", "skipPreflight": True,
                                                                                    "maxRetries": 3}])
@@ -108,7 +162,11 @@ class TradingWallet:
         self.lightning_key: str | None = None                # PumpPortal API key: Lightning trades from its linked wallet
         self.lightning_pub: str | None = None                # that linked wallet's address (optional: shows its balance)
         self.lightning_sol: tuple[float, float] = (0.0, 0.0)
-        self.jito_tip: float = 0.0                           # SOL; > 0 = also send every swap to Jito as a bundle with this tip
+        self.jito_tip: float = 0.0                           # SOL; > 0 = Jito on (the tip rides inside the swap, or a bundle)
+        self.tip_sol: float = 0.0002                         # the tip paid to fast senders (Helius Sender etc. need >= 0.001)
+        self.senders: list[str] = []                         # fast-send endpoints (Connectors → Fast senders): sprayed at once
+        self.jito_base: str = JITO_BASE
+        self.jito_auth: str | None = None
         self.tip_accounts: list[str] = list(JITO_TIP_ACCOUNTS)
         self.jito_stats = {"bundles": 0, "bundle_errors": 0, "last_error": None}
 
@@ -263,8 +321,9 @@ class TradingWallet:
         except (TradeError, httpx.HTTPError) as e:
             log.info("pumpportal buy failed (%s), trying Jupiter", e)
             raw, route = await self._jupiter(WSOL, mint, int(sol * LAMPORTS), slippage_pct, prio_sol), "jupiter"
-        sig = await self.send_fast(await self.sign(raw))
-        self.sol_cached = (ts, bal - sol - prio_sol - self.jito_tip)
+        raw, tipped = self._tipped(raw)
+        sig = await self.send_fast(await self.sign(raw), tipped)
+        self.sol_cached = (ts, bal - sol - prio_sol - (self._tip() if tipped or self.jito_tip else 0.0))
         return {"sig": sig, "route": route}
 
     async def fast_sell(self, mint: str, tokens: float, all_: bool, slippage_pct: float, prio_sol: float, decimals: int = 6) -> dict[str, Any]:
@@ -276,18 +335,51 @@ class TradingWallet:
             pub = await self.pubkey()
             qty = await self.chain.token_balance(pub, mint) if all_ else tokens
             raw, route = await self._jupiter(mint, WSOL, int(qty * 10 ** decimals), slippage_pct, prio_sol), "jupiter"
-        sig = await self.send_fast(await self.sign(raw))
+        raw, tipped = self._tipped(raw)
+        sig = await self.send_fast(await self.sign(raw), tipped)
         return {"sig": sig, "route": route}
 
-    async def send_fast(self, signed: bytes) -> str:
-        """Send a signed swap every fast way at once: your RPC, and (with a Jito tip set) a Jito bundle [swap, tip] that the
-        block engine forwards to the leader. Whichever lands first wins; if the plain send lands first the bundle simply
-        fails and its tip is never paid. Returns as soon as one path accepted it."""
+    def _tip(self) -> float:
+        return max(self.jito_tip, self.tip_sol) if self.senders else self.jito_tip
+
+    def _tipped(self, raw: bytes) -> tuple[bytes, bool]:
+        """With Jito or fast senders on, put the tip inside the swap (one transaction, accepted by every fast path)."""
+        if not (self.senders or self.jito_tip > 0):
+            return raw, False
+        try:
+            out = inject_tip(raw, int(self._tip() * LAMPORTS), self.tip_accounts[int(time.time() * 1000) % len(self.tip_accounts)])
+        except Exception as e:  # noqa: BLE001 - never block a trade on the tip: send it untipped
+            log.info("tip injection skipped: %s", e)
+            out = None
+        return (out, True) if out else (raw, False)
+
+    async def _send_to(self, url: str, signed: bytes, headers: dict[str, str] | None = None) -> str:
+        r = await self.client.post(url, headers=headers, timeout=5, json={
+            "jsonrpc": "2.0", "id": 1, "method": "sendTransaction",
+            "params": [base64.b64encode(signed).decode(), {"encoding": "base64", "skipPreflight": True, "maxRetries": 0}]})
+        j = r.json()
+        if r.status_code != 200 or j.get("error"):
+            raise TradeError(f"{url.split('?')[0]} {r.status_code}: {str(j.get('error') or r.text)[:160]}")
+        return j.get("result") or ""
+
+    async def send_fast(self, signed: bytes, tipped: bool = False) -> str:
+        """Send a signed swap every fast way at once — your RPC(s), your fast senders (Helius Sender, Nozomi, …) and Jito —
+        and return the moment one accepts it. With the tip inside the swap, Jito takes it as a plain transaction; without,
+        Jito gets a [swap, tip] bundle (its tip is only paid if the bundle is what lands)."""
         from solders.transaction import VersionedTransaction
         sig = str(VersionedTransaction.from_bytes(signed).signatures[0])
         paths = [asyncio.ensure_future(self.chain.send(signed))]
+        for url in getattr(self.chain, "extra_send_urls", lambda: [])():
+            paths.append(asyncio.ensure_future(self._send_to(url, signed)))
+        if tipped:
+            for url in self.senders:
+                paths.append(asyncio.ensure_future(self._send_to(url, signed)))
         if self.jito_tip > 0:
-            paths.append(asyncio.ensure_future(self._jito_bundle(signed)))
+            if tipped:
+                hdr = {"x-jito-auth": self.jito_auth} if self.jito_auth else None
+                paths.append(asyncio.ensure_future(self._send_to(f"{self.jito_base}/api/v1/transactions", signed, hdr)))
+            else:
+                paths.append(asyncio.ensure_future(self._jito_bundle(signed)))
         errors: list[BaseException] = []
         pending = set(paths)
         while pending:
@@ -312,7 +404,8 @@ class TradingWallet:
         body = {"jsonrpc": "2.0", "id": 1, "method": "sendBundle",
                 "params": [[base64.b64encode(signed).decode(), base64.b64encode(bytes(tip)).decode()], {"encoding": "base64"}]}
         try:
-            r = await self.client.post(JITO_URL, json=body, timeout=5)
+            r = await self.client.post(f"{self.jito_base}/api/v1/bundles", json=body, timeout=5,
+                                       headers={"x-jito-auth": self.jito_auth} if self.jito_auth else None)
             j = r.json()
             if r.status_code != 200 or j.get("error"):
                 raise TradeError(f"jito {r.status_code}: {str(j.get('error') or r.text)[:160]}")
@@ -325,7 +418,8 @@ class TradingWallet:
 
     async def refresh_tip_accounts(self) -> None:
         try:
-            r = await self.client.post(JITO_URL, json={"jsonrpc": "2.0", "id": 1, "method": "getTipAccounts", "params": []}, timeout=5)
+            r = await self.client.post(f"{self.jito_base}/api/v1/bundles", json={"jsonrpc": "2.0", "id": 1, "method": "getTipAccounts",
+                                                                                "params": []}, timeout=5)
             got = r.json().get("result")
             if isinstance(got, list) and got:
                 self.tip_accounts = [str(a) for a in got]
