@@ -12,6 +12,20 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct LeaderTradeRow {
+    pub leader: String,
+    pub leader_name: String,
+    pub mint: String,
+    pub side: String,
+    pub venue: String,
+    pub sol_lamports: u64,
+    pub tokens: u64,
+    pub leader_sol_pre: u64,
+    pub slot: u64,
+    pub ts_ms: i64,
+}
+
 const MIGRATIONS: &[&str] = &[
     // v1
     r#"
@@ -108,6 +122,28 @@ impl Db {
             ],
         )?;
         Ok(())
+    }
+
+    /// Recorded leader trades since `ts_ms` (scout input), oldest first.
+    pub fn leader_trades_since(&self, ts_ms: i64) -> Result<Vec<LeaderTradeRow>> {
+        let mut st = self.conn.prepare(
+            "SELECT leader, leader_name, mint, side, venue, sol_lamports, tokens, leader_sol_pre, slot, ts_ms FROM leader_trades WHERE ts_ms >= ?1 ORDER BY slot, ts_ms",
+        )?;
+        let rows = st.query_map([ts_ms], |r| {
+            Ok(LeaderTradeRow {
+                leader: r.get(0)?,
+                leader_name: r.get(1)?,
+                mint: r.get(2)?,
+                side: r.get(3)?,
+                venue: r.get(4)?,
+                sol_lamports: r.get::<_, i64>(5)? as u64,
+                tokens: r.get::<_, i64>(6)? as u64,
+                leader_sol_pre: r.get::<_, i64>(7)? as u64,
+                slot: r.get::<_, i64>(8)? as u64,
+                ts_ms: r.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn insert_copy(&self, r: &LatencyRecord) -> Result<()> {
@@ -301,6 +337,11 @@ mod tests {
         assert_eq!(db.kv_get("risk").unwrap().as_deref(), Some("{1}"));
         db.apply_event(&BusEvent::Skipped { leader_name: "a".into(), mint: "m".into(), side: Side::Buy, reason: "fee_ratio".into(), detail: "".into(), leader_sig: "s".into() }).unwrap();
         assert_eq!(db.skip_counts(0).unwrap(), vec![("fee_ratio".into(), 1)]);
+        assert!(db.leader_trades_since(0).unwrap().is_empty());
+        db.conn.execute("INSERT INTO leader_trades VALUES ('s','L','a','M','buy','pump_curve',5,7,6,100,0,7,9,NULL,'grpc','exact',0,42)", []).unwrap();
+        let r = db.leader_trades_since(0).unwrap();
+        assert_eq!((r[0].side.as_str(), r[0].sol_lamports, r[0].tokens, r[0].slot, r[0].ts_ms), ("buy", 5, 7, 9, 42));
+        assert!(db.leader_trades_since(43).unwrap().is_empty());
     }
 
     #[test]

@@ -22,7 +22,7 @@ use mirror_common::config::{LeaderCfg, LeadersFile};
 use mirror_common::events::{BusEvent, Command, CommandEnvelope, PositionView, StatusSnapshot};
 use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;

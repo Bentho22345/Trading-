@@ -6,11 +6,9 @@ publish = false
 
 [dependencies]
 mirror-common.workspace = true
-mirror-storage.workspace = true
 axum.workspace = true
 tower-http.workspace = true
 tokio.workspace = true
-futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

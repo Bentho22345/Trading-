@@ -5,7 +5,6 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-mirror-common.workspace = true
 hdrhistogram.workspace = true
 parking_lot.workspace = true
 tokio.workspace = true

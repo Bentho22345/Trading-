@@ -1634,10 +1634,8 @@ dependencies = [
  "anyhow",
  "axum",
  "bs58",
- "futures",
  "hmac 0.12.1",
  "mirror-common",
- "mirror-storage",
  "parking_lot",
  "rand 0.9.5",
  "reqwest",
@@ -1682,6 +1680,7 @@ dependencies = [
  "mirror-exec",
  "mirror-positions",
  "mirror-risk",
+ "mirror-scout",
  "mirror-signal",
  "mirror-sizing",
  "mirror-state",
@@ -1744,6 +1743,11 @@ dependencies = [
 [[package]]
 name = "mirror-scout"
 version = "0.1.0"
+dependencies = [
+ "mirror-common",
+ "proptest",
+ "serde",
+]
 
 [[package]]
 name = "mirror-signal"
@@ -1826,7 +1830,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hdrhistogram",
- "mirror-common",
  "parking_lot",
  "tokio",
  "tracing",

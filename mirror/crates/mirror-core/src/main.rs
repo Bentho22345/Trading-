@@ -6,6 +6,7 @@
 //!   soak-report [--config P]       compute + store the Phase 6 soak report
 //!   go-live [--config P]           type GO LIVE after a passing soak report
 //!   totp-setup                     print a new dashboard TOTP secret
+//!   scout [--csv P] [--days N]     grade tracked wallets from recorded trades
 //!
 //! Threads: one pinned engine thread (all trading state), a tokio runtime
 //! for feeds/senders/API/Telegram/metrics, one SQLite writer thread.
@@ -44,16 +45,22 @@ struct Args {
     config: PathBuf,
     leaders: PathBuf,
     secrets: PathBuf,
+    csv: Option<PathBuf>,
+    days: u32,
+    dir: Option<PathBuf>,
 }
 
 fn args() -> Args {
-    let mut a = Args { cmd: "run".into(), config: "config/mirror.toml".into(), leaders: "config/leaders.toml".into(), secrets: "secrets/connectors.json".into() };
+    let mut a = Args { cmd: "run".into(), config: "config/mirror.toml".into(), leaders: "config/leaders.toml".into(), secrets: "secrets/connectors.json".into(), csv: None, days: 30, dir: None };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
         match x.as_str() {
             "--config" => a.config = it.next().unwrap_or_default().into(),
             "--leaders" => a.leaders = it.next().unwrap_or_default().into(),
             "--secrets" => a.secrets = it.next().unwrap_or_default().into(),
+            "--csv" => a.csv = it.next().map(Into::into),
+            "--dir" => a.dir = it.next().map(Into::into),
+            "--days" => a.days = it.next().and_then(|d| d.parse().ok()).unwrap_or(30),
             c if !c.starts_with('-') => a.cmd = c.to_string(),
             other => {
                 eprintln!("unknown flag {other}");
@@ -106,6 +113,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        "scout" => scout(a),
         "totp-setup" => {
             let s = mirror_api::totp::new_secret();
             println!("Add this to your authenticator app, then store the secret as MIRROR_TOTP_SECRET\n(systemd: LoadCredentialEncrypted / Environment file with mode 600):\n\nsecret: {s}\nuri:    {}", mirror_api::totp::otpauth_uri(&s));
@@ -116,6 +124,57 @@ fn main() -> Result<()> {
             std::process::exit(2);
         }
     }
+}
+
+/// Wallet Scout: grade wallets from `leader_trades`. `--csv` limits the
+/// report to (and labels) the candidates in an exported list; addresses not
+/// yet tracked are listed so they can be added as track-only first.
+fn scout(a: Args) -> Result<()> {
+    use mirror_scout::{Params, Trade};
+    let c = MirrorConfig::load(&a.config)?;
+    let db = Db::open(Path::new(&c.storage.sqlite_path))?;
+    let now = mirror_common::clock::wall_ms();
+    let rows = db.leader_trades_since(now - a.days as i64 * 86_400_000)?;
+    let trades: Vec<Trade> = rows
+        .iter()
+        .map(|r| Trade {
+            wallet: r.leader.clone(),
+            mint: r.mint.clone(),
+            side: if r.side == "buy" { mirror_common::types::Side::Buy } else { mirror_common::types::Side::Sell },
+            sol: r.sol_lamports,
+            tokens: r.tokens,
+            sol_pre: r.leader_sol_pre,
+            slot: r.slot,
+            ts_ms: r.ts_ms,
+            venue: r.venue.clone(),
+        })
+        .collect();
+    let mut names: Vec<(String, String)> = vec![];
+    for r in &rows {
+        if !names.iter().any(|(w, _)| *w == r.leader) {
+            names.push((r.leader.clone(), r.leader_name.clone()));
+        }
+    }
+    if let Some(csv) = &a.csv {
+        let cands = mirror_scout::parse_candidates(&std::fs::read_to_string(csv)?);
+        let missing: Vec<&str> = cands.iter().filter(|c| !names.iter().any(|(w, _)| *w == c.address)).map(|c| c.address.as_str()).collect();
+        if !missing.is_empty() {
+            println!("No recorded trades yet for {} candidate(s). Add them as track-only on the Connectors page and let them run:", missing.len());
+            for m in &missing {
+                println!("  {m}");
+            }
+            println!();
+        }
+        names = cands.into_iter().filter(|c| names.iter().any(|(w, _)| *w == c.address)).map(|c| (c.address, c.label)).collect();
+    }
+    let p = Params {
+        bankroll_lamports: (c.sizing.fixed_bankroll_sol * 1e9) as u64,
+        max_trade_lamports: (c.sizing.max_trade_sol * 1e9) as u64,
+        ..Params::default()
+    };
+    let reports: Vec<_> = names.iter().map(|(w, l)| mirror_scout::score(w, l, &trades, &p, a.days, now)).collect();
+    print!("{}", mirror_scout::render(&reports));
+    Ok(())
 }
 
 /// Panics print only a redacted location + message (no payload dumps).

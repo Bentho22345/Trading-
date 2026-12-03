@@ -22,6 +22,7 @@ mirror-signal.workspace = true
 mirror-exec.workspace = true
 mirror-telemetry.workspace = true
 mirror-storage.workspace = true
+mirror-scout.workspace = true
 mirror-telegram.workspace = true
 mirror-api.workspace = true
 solana-sdk.workspace = true
