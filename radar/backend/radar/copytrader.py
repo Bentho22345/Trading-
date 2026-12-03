@@ -1,11 +1,12 @@
-"""The copy trader: mirror the wallets you follow — fast, sized by what copying each of them has actually earned.
+"""The copy trader: copy exactly what the wallets you follow do — every buy, every add, every sell — as fast as possible.
 
-  their buy   → the brains judge it (trust, how late we are, how big they went) → copy it at once: demo fills on the exact
-                bonding-curve / PumpSwap maths ~0.8 s later (like a real transaction landing); real sends a signed
-                transaction straight away and reads the exact fill back from the chain afterwards.
-  their sell  → we sell the same FRACTION of our copy (they sell half their bag → we sell half ours).
-  every tick  → the wallet's learned exit playbook and your safety limits (stop, take-profit, trailing, max hold) run on
-                live prices; every closed copy teaches the brains.
+  their buy   → copied at once, sized to match: they spent X% of their SOL, you spend X% of the money you gave Radar
+                (Settings → bankroll; 0 = your whole balance). Demo fills on the exact bonding-curve / PumpSwap maths
+                ~0.5 s later (like a real transaction landing); real sends straight away and reads the fill back from the chain.
+  their sell  → the same FRACTION of your copy, immediately (they sell half their bag → you sell half yours). A sell that
+                arrives while your buy is still landing is queued and goes out the moment it lands; a sell the stream
+                missed is caught by checking their token balance every few seconds.
+  safety      optional stop / take-profit / trailing / max hold (all off by default — the default is to copy exactly).
 
 Real money keeps every safeguard: a separate trading wallet, your password, a typed confirmation, a hard per-copy cap
 and an optional daily loss limit.
@@ -23,11 +24,11 @@ from collections import deque
 from typing import Any
 
 from . import curve
-from .copybrain import PLAYS, CopyBrain
+from .copybrain import CopyBrain
 from .hub import hub
 from .prices import Prices
 from .solwallet import TradeError
-from .watcher import ChainWatcher, Endpoints, PumpWatch, Seen
+from .watcher import ChainWatcher, Endpoints, HeliusTxWatcher, PumpWatch, Seen
 
 log = logging.getLogger("radar.copy")
 SUPPLY = 1e9
@@ -36,19 +37,19 @@ DEMO_START = float(os.environ.get("COPY_DEMO_START_SOL", "100"))
 ADDR = re.compile(r"[1-9A-HJ-NP-Za-km-z]{32,44}")
 DEFAULT: dict[str, Any] = {
     "mode": "off",                      # off | demo | real
-    "size_sol": 0.5,                    # base copy size (a wallet can override it)
-    "size_mode": "brain",               # brain (base × what the wallet has earned × their conviction) | fixed | ratio
+    "size_mode": "match",               # match (same share of your money as of theirs) | fixed (size_sol) | ratio (× their SOL)
+    "bankroll_sol": 0.0,                # match: the money you give Radar to copy with (0 = your whole demo / trading balance)
+    "size_sol": 0.1,                    # fixed size, and the fallback when their balance isn't known yet
     "ratio": 0.1,                       # size_mode ratio: copy this fraction of the wallet's own buy
-    "max_buy_sol": 5.0,                 # cap per copy (demo and real)
+    "max_buy_sol": 100.0,               # cap per copy (demo and real) — high, so copies stay exact
     "max_buy_sol_hard": 1.0,            # REAL money hard cap per copy
-    "min_leader_sol": 0.05,             # ignore dust buys
-    "max_chase_pct": 35,                # skip when the price already ran this far past their fill
-    "max_open": 40,
-    "max_per_wallet": 10,
-    "copy_adds": True,                  # copy their add-on buys into the same position (half size, at most twice)
-    "learn_sizing": True,
+    "min_leader_sol": 0.0,              # ignore their buys under this (0 = copy everything)
+    "max_chase_pct": 0,                 # skip when the price already ran this far past their fill (0 = never skip)
+    "max_open": 100,
+    "max_per_wallet": 50,
+    "copy_adds": True,                  # copy their add-on buys into the same position, sized the same way
     "daily_loss_limit_sol": 0.0,        # real money: stop copying for the day after losing this much (0 = off)
-    "exits": {"brain": True, "mirror": True, "stop_loss_pct": 45, "take_profit_pct": 0, "trailing_pct": 0, "max_hold_min": 0},
+    "exits": {"mirror": True, "stop_loss_pct": 0, "take_profit_pct": 0, "trailing_pct": 0, "max_hold_min": 0},
     "exec": {"slippage_pct": 25, "priority_fee_sol": 0.001,
              "route": "auto"},          # auto (Lightning when a PumpPortal key is set) | lightning | local (Radar's trading wallet)
 }
@@ -66,14 +67,15 @@ def merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
 
 def validate(c: dict[str, Any]) -> dict[str, Any]:
     c["mode"] = c["mode"] if c["mode"] in ("off", "demo", "real") else "off"
-    c["size_mode"] = c["size_mode"] if c["size_mode"] in ("brain", "fixed", "ratio") else "brain"
-    for k, lo, hi in (("size_sol", 0.001, 100), ("ratio", 0.001, 10), ("max_buy_sol", 0.001, 500), ("max_buy_sol_hard", 0.001, 50),
-                      ("min_leader_sol", 0, 1000), ("max_chase_pct", 1, 500), ("max_open", 1, 200), ("max_per_wallet", 1, 100),
-                      ("daily_loss_limit_sol", 0, 1000)):
+    c["size_mode"] = c["size_mode"] if c["size_mode"] in ("match", "fixed", "ratio") else "match"
+    for k, lo, hi in (("size_sol", 0.001, 100), ("bankroll_sol", 0, 100000), ("ratio", 0.001, 10), ("max_buy_sol", 0.001, 500),
+                      ("max_buy_sol_hard", 0.001, 50), ("min_leader_sol", 0, 1000), ("max_chase_pct", 0, 500), ("max_open", 1, 500),
+                      ("max_per_wallet", 1, 500), ("daily_loss_limit_sol", 0, 1000)):
         c[k] = max(lo, min(hi, float(c[k])))
     c["max_open"], c["max_per_wallet"] = int(c["max_open"]), int(c["max_per_wallet"])
     e = c["exits"]
-    for k, lo, hi in (("stop_loss_pct", 1, 95), ("take_profit_pct", 0, 5000), ("trailing_pct", 0, 95), ("max_hold_min", 0, 100000)):
+    e["mirror"] = bool(e.get("mirror", True))
+    for k, lo, hi in (("stop_loss_pct", 0, 95), ("take_profit_pct", 0, 5000), ("trailing_pct", 0, 95), ("max_hold_min", 0, 100000)):
         e[k] = max(lo, min(hi, float(e[k])))
     x = c["exec"]
     x["slippage_pct"] = max(1, min(99, float(x["slippage_pct"])))
@@ -88,20 +90,27 @@ class CopyTrader:
         self.ep = ep or Endpoints()
         self.prices = Prices()
         self.brain = CopyBrain()
-        self.chain = ChainWatcher(self.ep, self.on_leader_trade, self.prices.update)
-        self.pump = PumpWatch(self.on_leader_trade, self.prices.update, self.prices.migrated)
+        self.chain = ChainWatcher(self.ep, self.dispatch, self.prices.update)
+        self.pump = PumpWatch(self.dispatch, self.prices.update, self.prices.migrated)
+        self.htx = HeliusTxWatcher(self.ep, self.dispatch)
         self.prices.listeners.append(self._on_price)
         self.seen = Seen()
         self.c: dict[str, Any] = copy.deepcopy(DEFAULT)
         self.wallets: dict[str, dict[str, Any]] = {}
         self.open: dict[int, dict[str, Any]] = {}
-        self.leader_pos: dict[tuple[str, str], float] = {}
+        self.leader_pos: dict[tuple[str, str], float] = {}         # (wallet, mint) -> tokens they hold (as far as we've seen)
+        self.leader_sol: dict[str, tuple[float, float]] = {}       # wallet -> (when, SOL balance)
+        self.inflight: dict[tuple[str, str], list[tuple[float, str]]] = {}   # buys being sent -> sells that arrived meanwhile
+        self.recon_credit: dict[tuple[str, str], float] = {}       # tokens of their sells already mirrored by the balance check
+        self._recon_i = 0
+        self._demo: dict[str, Any] | None = None
         self.feed: deque[dict[str, Any]] = deque(maxlen=150)
         self.symbols: dict[str, str] = {}
         self.busy: set[int] = set()
         self.lock = asyncio.Lock()
-        self.fill_latency = float(os.environ.get("COPY_DEMO_LATENCY_S", "0.8") or 0)
-        self.stats = {"leader_trades": 0, "copied": 0, "skipped": 0, "first": {"chain": 0, "chain-tx": 0, "pumpportal": 0},
+        self.fill_latency = float(os.environ.get("COPY_DEMO_LATENCY_S", "0.5") or 0)
+        self.stats = {"leader_trades": 0, "copied": 0, "skipped": 0, "sells_mirrored": 0, "sells_queued": 0, "sells_from_balance_check": 0,
+                      "first": {"chain": 0, "chain-tx": 0, "helius-tx": 0, "pumpportal": 0},
                       "detect_to_order_ms": deque(maxlen=200), "errors": 0, "last_error": None}
         self._pub = 0.0
         self._pub_pending = False
@@ -117,7 +126,7 @@ class CopyTrader:
             p = dict(p)
             p["meta"] = json.loads(p.get("meta_json") or "{}")
             self.open[p["id"]] = p
-            self.brain.open(p["id"], p["wallet"], p.get("play") or "mirror_stop", float(p["meta"].get("slip", 0)))
+            self.brain.open(p["id"], p["wallet"], "mirror", float(p["meta"].get("slip", 0)))
             got = await self.db.one("SELECT COALESCE(SUM(CASE WHEN side='buy' THEN tokens ELSE -tokens END),0) t FROM copy_trades "
                                     "WHERE wallet=? AND mint=? AND ts>=?", (p["wallet"], p["mint"], p["opened"] - 3600))
             self.leader_pos[(p["wallet"], p["mint"])] = max(0.0, float((got or {}).get("t") or 0))
@@ -126,7 +135,8 @@ class CopyTrader:
     async def run(self) -> None:
         """Background: the watcher, prices, the pumpportal stream, the safety-exit tick, balances and equity snapshots."""
         await self.load()
-        tasks = [asyncio.create_task(self.chain.run()), asyncio.create_task(self.prices.poll_loop())]
+        tasks = [asyncio.create_task(self.chain.run()), asyncio.create_task(self.prices.poll_loop()), asyncio.create_task(self.htx.run())]
+        await self.refresh_leader_balances()
         n = 0
         try:
             while True:
@@ -147,6 +157,10 @@ class CopyTrader:
                                 await self.wallet.refresh_lightning()
                         elif n % 15 == 0:
                             await self.wallet.refresh_balance()
+                    if n % 3 == 0:
+                        await self.reconcile()
+                    if n % 10 == 0:
+                        await self.refresh_leader_balances()
                     if n % 60 == 0:
                         await self.equity_tick()
                 except Exception as e:  # noqa: BLE001
@@ -164,6 +178,7 @@ class CopyTrader:
         self.prices.watch = set(mints)
         await self.chain.sync(ws, mints)
         await self.pump.sync(ws, mints)
+        await self.htx.sync(ws)
 
     # ---------------- wallets ----------------
     async def add_wallet(self, address: str, label: str | None = None, size_sol: float | None = None, enabled: bool = True) -> dict[str, Any]:
@@ -177,6 +192,7 @@ class CopyTrader:
                            (row["address"], row["label"], row["enabled"], row["size_sol"], row["added"]))
         self.wallets[a] = row
         await self.resync()
+        asyncio.get_running_loop().create_task(self.refresh_leader_balances([a]))
         await self.publish(force=True)
         return row
 
@@ -232,40 +248,78 @@ class CopyTrader:
         return self.c
 
     async def demo_balance(self) -> float:
-        d = await self.cfg.kv_get("copy:demo") or {}
-        if "balance" not in d:
-            d = {"balance": DEMO_START, "start": DEMO_START, "started": time.time()}
-            await self.cfg.kv_set("copy:demo", d)
-        return float(d["balance"])
+        if self._demo is None:
+            d = await self.cfg.kv_get("copy:demo") or {}
+            if "balance" not in d:
+                d = {"balance": DEMO_START, "start": DEMO_START, "started": time.time()}
+                await self.cfg.kv_set("copy:demo", d)
+            self._demo = d
+        return float(self._demo["balance"])
 
     async def _demo_add(self, delta: float) -> None:
-        d = await self.cfg.kv_get("copy:demo") or {"balance": DEMO_START, "start": DEMO_START}
-        d["balance"] = float(d.get("balance", DEMO_START)) + delta
-        await self.cfg.kv_set("copy:demo", d)
+        await self.demo_balance()
+        assert self._demo is not None
+        self._demo["balance"] = float(self._demo.get("balance", DEMO_START)) + delta
+        await self.cfg.kv_set("copy:demo", self._demo)
 
     async def reset_demo(self) -> None:
         for p in [p for p in self.open.values() if p["mode"] == "demo"]:
             await self.sell(p, 1.0, "demo reset")
-        await self.cfg.kv_set("copy:demo", {"balance": DEMO_START, "start": DEMO_START, "started": time.time()})
+        self._demo = {"balance": DEMO_START, "start": DEMO_START, "started": time.time()}
+        await self.cfg.kv_set("copy:demo", self._demo)
 
     # ---------------- their trades ----------------
-    async def on_leader_trade(self, t: dict[str, Any]) -> None:
+    def _intake(self, t: dict[str, Any]) -> tuple[dict[str, Any], float, float] | None:
+        """Everything that must happen in arrival order, with no waiting: dedupe, their token position, their SOL balance."""
         sig = t.get("sig")
         if not sig or not t.get("mint") or not self.seen.add(sig):
-            return                                                                # the other path saw it first
+            return None                                                          # the other path saw it first
         w = self.wallets.get(t["wallet"])
         if not w:
-            return
-        now = time.time()
+            return None
         self.stats["leader_trades"] += 1
-        self.stats["first"][t.get("source", "chain")] = self.stats["first"].get(t.get("source", "chain"), 0) + 1
+        src = t.get("source", "chain")
+        self.stats["first"][src] = self.stats["first"].get(src, 0) + 1
+        key = (t["wallet"], t["mint"])
+        tokens = float(t.get("tokens") or 0)
+        before = self.leader_pos.get(key, 0.0)
+        credit = self.recon_credit.get(key, 0.0) if t["side"] == "sell" else 0.0
+        if credit > 0:                                                           # the balance check already mirrored (part of) this sell
+            used = min(credit, tokens)
+            self.recon_credit[key] = credit - used
+            tokens -= used
+            t["_credited"] = used
+        elif t.get("tokens_before") is not None:                                # the transaction itself says what they held
+            before = max(before, float(t["tokens_before"])) if t["side"] == "sell" else float(t["tokens_before"])
+        self.leader_pos[key] = before + tokens if t["side"] == "buy" else max(0.0, before - tokens)
+        if t["side"] == "sell" and t.get("tokens_after") is not None:
+            self.leader_pos[key] = float(t["tokens_after"])
+        lsol = float(t.get("sol") or 0)
+        bal = t.get("wallet_sol_before")
+        if bal is None and t["wallet"] in self.leader_sol:
+            bal = self.leader_sol[t["wallet"]][1]
+        t["_leader_bal"] = bal
+        if bal is not None:
+            self.leader_sol[t["wallet"]] = (time.time(), max(0.0, float(bal) - lsol if t["side"] == "buy" else float(bal) + lsol))
+        return w, before, tokens
+
+    async def dispatch(self, t: dict[str, Any]) -> None:
+        """What the watchers call: book it in order, then act without holding up the next notification."""
+        got = self._intake(t)
+        if got:
+            asyncio.get_running_loop().create_task(self._act(t, *got))
+
+    async def on_leader_trade(self, t: dict[str, Any]) -> None:
+        got = self._intake(t)
+        if got:
+            await self._act(t, *got)
+
+    async def _act(self, t: dict[str, Any], w: dict[str, Any], before: float, tokens: float) -> None:
+        now = time.time()
+        sig = t["sig"]
         if t.get("mcap_sol"):
             await self.prices.update({"mint": t["mint"], "mcap_sol": t["mcap_sol"], "vsol": t.get("vsol"), "src": "leader", "ts": now,
                                       "pool": t.get("pool")})
-        key = (t["wallet"], t["mint"])
-        before = self.leader_pos.get(key, 0.0)
-        tokens = float(t.get("tokens") or 0)
-        self.leader_pos[key] = before + tokens if t["side"] == "buy" else max(0.0, before - tokens)
         try:                                                                     # act first; write the log after the order is out
             if t["side"] == "buy":
                 action, pid = await self._copy_buy(t, w)
@@ -287,6 +341,15 @@ class CopyTrader:
         self._name(t["mint"])
         await self.publish()
 
+    def fill_price(self, t: dict[str, Any]) -> float:
+        """The best price we have for the coin right now: the live market, else what the wallet itself just paid."""
+        e = self.prices.get(t["mint"])
+        if e and e.get("px"):
+            return float(e["px"])
+        if t.get("sol") and t.get("tokens"):
+            return float(t["sol"]) / float(t["tokens"])
+        return float(t.get("price_sol") or 0)
+
     def _slip(self, t: dict[str, Any]) -> float:
         """How far the price has already run past the wallet's own fill (0.12 = we'd pay 12% more than they did)."""
         e = self.prices.get(t["mint"])
@@ -297,6 +360,43 @@ class CopyTrader:
             return 0.0
         return max(0.0, e["px"] / ref - 1)
 
+    async def free_sol(self, mode: str) -> float:
+        """The money there is to copy with right now: your balance, limited to the bankroll you gave Radar."""
+        if mode == "demo":
+            cash = await self.demo_balance()
+        elif self.route() == "lightning":
+            cash = self.wallet.lightning_sol[1]
+        else:
+            cash = self.wallet.sol_cached[1]
+        cash = max(0.0, cash - (0.01 if mode == "real" else 0.0))                 # keep a little for fees
+        if self.c["bankroll_sol"]:
+            committed = sum(max(0.0, p["sol_in"] - p["sol_out"]) for p in self.open.values() if p["mode"] == mode)
+            cash = min(cash, max(0.0, self.c["bankroll_sol"] - committed))
+        return cash
+
+    async def size_for(self, t: dict[str, Any], w: dict[str, Any], mode: str) -> tuple[float, str]:
+        """How big to copy: the same share of your money as they put of theirs."""
+        c, lsol = self.c, float(t.get("sol") or 0)
+        if w.get("size_sol"):
+            return float(w["size_sol"]), "this wallet's fixed size"
+        if c["size_mode"] == "fixed":
+            return c["size_sol"], "fixed size"
+        if c["size_mode"] == "ratio":
+            return lsol * c["ratio"], f"{c['ratio']:g}× their SOL"
+        bal = t.get("_leader_bal")
+        if not bal or bal <= 0:                                                  # not known yet: one quick lookup (pre-trade = now + spend)
+            try:
+                await asyncio.wait_for(self.refresh_leader_balances([t["wallet"]]), 1.5)
+            except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+                pass
+            if t["wallet"] in self.leader_sol and self.leader_sol[t["wallet"]][0] > (t.get("detected") or 0) - 1:
+                bal = self.leader_sol[t["wallet"]][1] + lsol
+                t["_leader_bal"] = bal
+        if not bal or bal <= 0:
+            return c["size_sol"], "their balance not known yet → fixed size"
+        share = min(1.0, lsol / float(bal))
+        return share * await self.free_sol(mode), f"{share * 100:.1f}% of their ◎{float(bal):.2f} → same share of yours"
+
     async def _copy_buy(self, t: dict[str, Any], w: dict[str, Any]) -> tuple[str, int | None]:
         c, mode = self.c, self.c["mode"]
         if mode == "off":
@@ -304,11 +404,11 @@ class CopyTrader:
         if not w.get("enabled"):
             return "wallet paused", None
         lsol = float(t.get("sol") or 0)
-        if lsol < c["min_leader_sol"]:
-            return f"skipped: their buy ◎{lsol:.3f} is under the ◎{c['min_leader_sol']} minimum", None
+        if c["min_leader_sol"] and lsol < c["min_leader_sol"]:
+            return f"skipped: their buy ◎{lsol:.3f} is under your ◎{c['min_leader_sol']} minimum", None
         mine = [p for p in self.open.values() if p["mode"] == mode]
         holding = next((p for p in mine if p["wallet"] == t["wallet"] and p["mint"] == t["mint"]), None)
-        if holding and (not c["copy_adds"] or holding["meta"].get("adds", 0) >= 2):
+        if holding and not c["copy_adds"]:
             return "already holding their earlier buy", None
         if not holding and len(mine) >= c["max_open"]:
             return f"skipped: {c['max_open']} copies already open", None
@@ -317,56 +417,124 @@ class CopyTrader:
         if mode == "real" and c["daily_loss_limit_sol"] and -(await self.today_pnl("real")) >= c["daily_loss_limit_sol"]:
             return "skipped: daily loss limit hit", None
         slip = self._slip(t)
-        d = self.brain.decide(t["wallet"], lsol, slip, c["max_chase_pct"] / 100, c["learn_sizing"])
-        if not d["ok"]:
+        if c["max_chase_pct"] and slip > c["max_chase_pct"] / 100:
             self.stats["skipped"] += 1
-            return f"skipped: {d['why']}", None
-        base = float(w.get("size_sol") or c["size_sol"])
-        size = {"brain": base * d["mult"], "fixed": base, "ratio": lsol * c["ratio"]}[c["size_mode"]]
-        if d["probe"]:
-            size = base * 0.3
-        if holding:
-            size *= 0.5
+            return f"skipped: price already {slip * 100:+.0f}% past their fill (your limit {c['max_chase_pct']:.0f}%)", None
+        size, why = await self.size_for(t, w, mode)
         size = min(size, c["max_buy_sol"], c["max_buy_sol_hard"] if mode == "real" else 1e9)
-        if mode == "demo" and await self.demo_balance() < size + 0.002:
-            return "skipped: demo balance too low", None
+        if mode == "demo":
+            size = min(size, await self.demo_balance() - 0.002)
         if size < 0.001:
-            return "skipped: size rounds to zero", None
+            return f"skipped: size rounds to zero ({why})", None
         detected = t.get("detected") or time.time()
-        p = await self.buy(t, size, mode, d, slip, holding)
+        key = (t["wallet"], t["mint"])
+        self.inflight.setdefault(key, [])
+        try:
+            p = await self.buy(t, size, mode, slip, holding)
+        finally:
+            queued = self.inflight.pop(key, [])
         self.stats["detect_to_order_ms"].append((time.time() - detected) * 1000)
         self.stats["copied"] += 1
+        for frac, reason in queued:                                              # they sold while our buy was going out
+            await self.sell(p, frac, reason)
         what = "added to copy" if holding else "copied"
-        return (f"{what} ◎{size:.3f} ({mode}) · trust {d['trust']:.2f}{' · probe' if d['probe'] else ''} · "
-                f"{slip * 100:+.0f}% vs their fill · exit: {PLAYS[d['play']]['label']}"), p["id"]
+        return f"{what} ◎{size:.3f} ({mode}) · {why} · {slip * 100:+.0f}% vs their fill", p["id"]
 
     async def _mirror_sell(self, t: dict[str, Any], before: float, sold: float) -> tuple[str, int | None]:
+        key = (t["wallet"], t["mint"])
+        if t.get("_credited") and sold <= max(1e-9, t["_credited"] * 0.02):
+            return "they sold — already mirrored by the balance check", None
         frac = 1.0 if before <= 0 else min(1.0, sold / before)
-        if before > 0 and before - sold <= before * 0.05:
+        after = t.get("tokens_after")
+        if before > 0 and (before - sold <= before * 0.05 or (after is not None and float(after) <= before * 0.05)):
             frac = 1.0                                                           # dust left: they're out
+        if key in self.inflight:
+            self.inflight[key].append((frac, f"mirrored their sell ({frac * 100:.0f}% of their bag)"))
+            self.stats["sells_queued"] += 1
+            return f"they sold {frac * 100:.0f}% → queued: our buy is still landing, sells the moment it does", None
         hit = [p for p in self.open.values() if p["wallet"] == t["wallet"] and p["mint"] == t["mint"]]
         if not hit:
             return f"they sold {frac * 100:.0f}% (we hold none)", None
         acted = []
         for p in hit:
+            p.pop("_recon", None)
             self.brain.leader_sold(p["id"], frac)
-            ex = self.c["exits"]
-            follow = ex["mirror"] and (not ex["brain"] or PLAYS.get(p.get("play") or "", {}).get("mirror", True))
-            if follow:
+            if self.c["exits"]["mirror"]:
                 left = p["tokens_left"] * (1 - frac)
                 f = 1.0 if frac >= 0.95 or left * (p["last_price_sol"] or 0) < 0.002 else frac
-                await self.sell(p, f, f"mirrored their sell ({frac * 100:.0f}% of their bag)")
-                acted.append(f"sold {f * 100:.0f}%")
-        return (f"they sold {frac * 100:.0f}% → " + (", ".join(acted) if acted else "held (this wallet's exit style ignores their sells)")), hit[0]["id"]
+                queued = await self.sell(p, f, f"mirrored their sell ({frac * 100:.0f}% of their bag)")
+                self.stats["sells_mirrored"] += 1
+                acted.append(f"{'queued' if queued else 'sold'} {f * 100:.0f}%")
+        return (f"they sold {frac * 100:.0f}% → " + (", ".join(acted) if acted else "held (mirroring sells is off)")), hit[0]["id"]
+
+    # ---------------- missed sells: their real token balance ----------------
+    async def _rpc(self, method: str, params: list[Any]) -> Any:
+        r = await self.chain.http.post(self.ep.http, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, timeout=4)
+        return r.json().get("result")
+
+    async def refresh_leader_balances(self, only: list[str] | None = None) -> None:
+        """Every followed wallet's SOL balance (one call per 100), for sizing copies by the share of their money they spend."""
+        ws = only or [a for a, w in self.wallets.items() if w.get("enabled")]
+        for i in range(0, len(ws), 100):
+            chunk = ws[i:i + 100]
+            try:
+                res = await self._rpc("getMultipleAccounts", [chunk, {"encoding": "base64", "commitment": "processed",
+                                                                       "dataSlice": {"offset": 0, "length": 0}}])
+            except Exception:  # noqa: BLE001 - no RPC right now: keep the last known balances
+                return
+            for a, acc in zip(chunk, (res or {}).get("value") or []):
+                self.leader_sol[a] = (time.time(), (acc or {}).get("lamports", 0) / 1e9)
+
+    async def leader_token_balance(self, wallet: str, mint: str) -> float | None:
+        res = await self._rpc("getTokenAccountsByOwner", [wallet, {"mint": mint}, {"encoding": "jsonParsed", "commitment": "processed"}])
+        if res is None:
+            return None
+        return sum(float(((((a.get("account") or {}).get("data") or {}).get("parsed") or {}).get("info") or {})
+                         .get("tokenAmount", {}).get("uiAmountString") or 0) for a in res.get("value") or [])
+
+    async def reconcile(self) -> None:
+        """Catch sells the streams missed: compare what each wallet really holds with what we think it holds. A gap has to
+        show on two checks in a row (a few seconds apart) so a sell that is merely still on its way isn't sold twice."""
+        held = [p for p in self.open.values() if p["status"] == "open" and time.time() - p["opened"] > 6 and p["id"] not in self.busy]
+        if not held:
+            return
+        self._recon_i = (self._recon_i + 1) % len(held)
+        for p in (held[self._recon_i:] + held[:self._recon_i])[:8]:
+            key = (p["wallet"], p["mint"])
+            try:
+                bal = await self.leader_token_balance(*key)
+            except Exception:  # noqa: BLE001
+                return
+            if bal is None:
+                continue
+            think = self.leader_pos.get(key, 0.0)
+            if bal >= think * 0.97 or think <= 0:
+                if bal > think:
+                    self.leader_pos[key] = bal                                   # they hold more than we saw (a buy we missed)
+                p.pop("_recon", None)
+                continue
+            prev = p.get("_recon")
+            if prev is None or abs(prev - bal) > think * 0.01:
+                p["_recon"] = bal                                                # first sighting: confirm on the next check
+                continue
+            p.pop("_recon", None)
+            frac = 1.0 if bal <= think * 0.05 else 1 - bal / think
+            self.recon_credit[key] = self.recon_credit.get(key, 0.0) + (think - bal)
+            self.leader_pos[key] = bal
+            self.stats["sells_from_balance_check"] += 1
+            self.brain.leader_sold(p["id"], frac)
+            if self.c["exits"]["mirror"]:
+                await self.sell(p, frac, f"mirrored their sell ({frac * 100:.0f}% of their bag · balance check)")
 
     # ---------------- execution ----------------
-    async def buy(self, t: dict[str, Any], size: float, mode: str, d: dict[str, Any], slip: float,
+    async def buy(self, t: dict[str, Any], size: float, mode: str, slip: float,
                   holding: dict[str, Any] | None = None) -> dict[str, Any]:
         mint, now = t["mint"], time.time()
         prio, slip_pct = self.c["exec"]["priority_fee_sol"], self.c["exec"]["slippage_pct"]
         mkt = self.prices.market(mint)
-        e = self.prices.get(mint)
-        px = e["px"] if e else (t.get("price_sol") or 0)
+        px = self.fill_price(t)
+        if mode != "real" and not px and not mkt:
+            raise TradeError("no price for this coin yet")                     # never book a trade with nothing behind it
         sig, curve_s, tokens, status = None, None, 0.0, "open"
         t0 = time.time()
         route = self.route() if mode == "real" else "demo"
@@ -379,13 +547,15 @@ class CopyTrader:
             if mkt:
                 k, v, fee = mkt
                 tokens = curve.tokens_for(v, size * (1 - fee), k)                  # estimate until the chain says
+            if tokens <= 0 and px:
+                tokens = size * 0.985 / (px * 1.02)
         else:
             await self._demo_add(-(size + prio))
-            if mkt:
+            if mkt:                                                          # the real curve / pool reserves: exact fill
                 k, v, fee = mkt
                 curve_s = size * (1 - fee)
                 tokens = curve.tokens_for(v, curve_s, k)
-            elif px:
+            if tokens <= 0:                                                  # any other DEX: their own fill price + fees/impact
                 tokens = size * 0.985 / (px * 1.02)
         sol_in = size + prio
         lat = (time.time() - t0) * 1000
@@ -399,19 +569,19 @@ class CopyTrader:
             p["meta"]["adds"] = p["meta"].get("adds", 0) + 1
             await self._persist(p)
         else:
-            meta = {"slip": round(slip, 4), "trust": d["trust"], "probe": d["probe"], "conviction": d["conviction"], "leader_sol": t.get("sol"),
+            meta = {"slip": round(slip, 4), "leader_sol": t.get("sol"), "leader_bal": t.get("_leader_bal"),
                     "source": t.get("source"), "adds": 0, "route": route}
             pid = await self.db.exec(
                 "INSERT INTO copy_positions (mode, wallet, mint, symbol, opened, entry_price_sol, leader_price_sol, sol_in, tokens, tokens_left, "
                 "sol_out, peak_price_sol, last_price_sol, status, buy_sig, leader_sig, curve_s, play, meta_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (mode, t["wallet"], mint, self.symbols.get(mint), now, (sol_in / tokens) if tokens else px, t.get("price_sol"), sol_in, tokens,
-                 tokens, 0.0, px, px, status, sig, t.get("sig"), curve_s, d["play"], json.dumps(meta)))
+                 tokens, 0.0, px, px, status, sig, t.get("sig"), curve_s, "mirror", json.dumps(meta)))
             p = {"id": pid, "mode": mode, "wallet": t["wallet"], "mint": mint, "symbol": self.symbols.get(mint), "opened": now,
                  "entry_price_sol": (sol_in / tokens) if tokens else px, "leader_price_sol": t.get("price_sol"), "sol_in": sol_in,
                  "tokens": tokens, "tokens_left": tokens, "sol_out": 0.0, "peak_price_sol": px, "last_price_sol": px, "status": status,
-                 "buy_sig": sig, "leader_sig": t.get("sig"), "curve_s": curve_s, "play": d["play"], "meta": meta}
+                 "buy_sig": sig, "leader_sig": t.get("sig"), "curve_s": curve_s, "play": "mirror", "meta": meta}
             self.open[pid] = p
-            self.brain.open(pid, t["wallet"], d["play"], slip)
+            self.brain.open(pid, t["wallet"], "mirror", slip)
             await self.resync()
         if mode == "demo" and self.fill_latency > 0 and curve_s is not None:
             p["fill_at"] = time.time() + self.fill_latency
@@ -431,8 +601,10 @@ class CopyTrader:
             p["entry_price_sol"] = p["sol_in"] / got["tokens"] if got["tokens"] else p["entry_price_sol"]
             p["status"] = "open"
             await self._order("real", p["id"], "buy", p["mint"], p["sol_in"], got["tokens"], None, sig, "filled", None, "settled")
+            self._run_queued(p)
         except Exception as e:  # noqa: BLE001
             p["status"] = "failed"
+            p.pop("_queued", None)
             self.open.pop(p["id"], None)
             self.brain.track.pop(p["id"], None)
             await self._order("real", p["id"], "buy", p["mint"], sol_in, 0, None, sig, "failed", str(e)[:200], "settle")
@@ -469,16 +641,32 @@ class CopyTrader:
             p["curve_s"] = max(0.0, p["sol_in"] - self.c["exec"]["priority_fee_sol"]) * 0.985 * p["tokens_left"] / max(1e-12, p["tokens"])
         return curve.liquidation_px(max(v * 0.5, v + p["curve_s"]), 0.0, p["tokens_left"], k)
 
-    async def sell(self, p: dict[str, Any], frac: float, reason: str) -> None:
-        if p["id"] in self.busy or p["tokens_left"] <= 0 or p["status"] == "pending":
-            return
+    def _queue_sell(self, p: dict[str, Any], frac: float, reason: str) -> None:
+        q = p.get("_queued")
+        keep = (1 - (q[0] if q else 0.0)) * (1 - frac)                           # two queued halves = sell three quarters
+        p["_queued"] = (1.0 if frac >= 0.999 else 1 - keep, reason)
+        self.stats["sells_queued"] += 1
+
+    def _run_queued(self, p: dict[str, Any]) -> None:
+        q = p.pop("_queued", None)
+        if q and p["status"] == "open" and p["tokens_left"] > 0:
+            asyncio.get_running_loop().create_task(self.sell(p, q[0], q[1]))
+
+    async def sell(self, p: dict[str, Any], frac: float, reason: str) -> bool:
+        """Sell `frac` of what's left now. Returns True when it had to wait (buy still landing / a sell already going out):
+        then it goes out the moment that finishes."""
+        if p["tokens_left"] <= 0 and p["status"] != "pending":
+            return False
+        if p["status"] == "pending" or p["id"] in self.busy:
+            self._queue_sell(p, frac, reason)
+            return True
         if p.get("fill_at"):
             await self._complete_fill(p)
         self.busy.add(p["id"])
         try:
             qty = p["tokens_left"] if frac >= 0.999 else p["tokens_left"] * frac
             e = self.prices.get(p["mint"])
-            px = e["px"] if e else p["last_price_sol"]
+            px = (e["px"] if e else None) or p["last_price_sol"] or p["entry_price_sol"]
             prio, sig, t0 = self.c["exec"]["priority_fee_sol"], None, time.time()
             if p["mode"] == "real":
                 lightning = p["meta"].get("route") == "lightning"            # tokens sit where they were bought: sell the same way
@@ -505,10 +693,10 @@ class CopyTrader:
                 p.update(status="closed", exit_reason=reason, closed=time.time(), pnl_sol=p["sol_out"] - p["sol_in"])
                 self.open.pop(p["id"], None)
                 net = p["sol_out"] / p["sol_in"] - 1 if p["sol_in"] else 0.0
-                msg = self.brain.close(p["id"], net, p["pnl_sol"], bool(p["meta"].get("probe")))
+                self.brain.close(p["id"], net, p["pnl_sol"])
                 self._brain_dirty = self._brain_dirty or time.time()
                 self.note("close", f"{'🟢' if net > 0 else '🔴'} {self.label(p['wallet'])} · ${p.get('symbol') or p['mint'][:6]} closed "
-                                   f"{net * 100:+.1f}% (◎{p['pnl_sol']:+.3f}) — {reason}" + (f" · {msg}" if msg else ""), p["wallet"])
+                                   f"{net * 100:+.1f}% (◎{p['pnl_sol']:+.3f}) — {reason}", p["wallet"])
                 await self.resync()
             await self._persist(p)
             if p["mode"] == "real":
@@ -521,7 +709,9 @@ class CopyTrader:
             await self._order(p["mode"], p["id"], "sell", p["mint"], 0, 0, None, None, "failed", str(e)[:200], reason)
         finally:
             self.busy.discard(p["id"])
+            self._run_queued(p)
             await self.publish()
+        return False
 
     async def _settle_sell(self, sig: str, qty: float, px: float | None, payer: bool = False) -> float:
         try:
@@ -556,15 +746,11 @@ class CopyTrader:
                 x = px / p["entry_price_sol"] if p["entry_price_sol"] else 1.0
                 peak_x = p["peak_price_sol"] / p["entry_price_sol"] if p["entry_price_sol"] else 1.0
                 self.brain.step(p["id"], x)
-                pb = PLAYS.get(p.get("play") or "") if ex["brain"] else None
                 stop = ex["stop_loss_pct"] / 100
-                if pb:
-                    stop = min(stop, pb["stop"])
-                tp = (pb or {}).get("tp") or (ex["take_profit_pct"] / 100 if ex["take_profit_pct"] else None)
-                arm, trail = ((pb["arm"], pb["trail"]) if pb and pb.get("trail") else
-                              (0.2, ex["trailing_pct"] / 100) if ex["trailing_pct"] else (None, None))
+                tp = ex["take_profit_pct"] / 100 if ex["take_profit_pct"] else None
+                arm, trail = (0.2, ex["trailing_pct"] / 100) if ex["trailing_pct"] else (None, None)
                 reason = None
-                if x <= 1 - stop:
+                if stop and x <= 1 - stop:
                     reason = f"stop −{stop * 100:.0f}%"
                 elif tp and x >= 1 + tp:
                     reason = f"take profit +{tp * 100:.0f}%"
@@ -663,9 +849,10 @@ class CopyTrader:
         return {"id": p["id"], "mode": p["mode"], "wallet": p["wallet"], "label": self.label(p["wallet"]), "mint": p["mint"],
                 "symbol": p.get("symbol") or self.symbols.get(p["mint"]) or None, "opened": p["opened"], "sol_in": round(p["sol_in"], 5),
                 "sol_out": round(p["sol_out"], 5), "x": round(x, 3) if x else None, "value_sol": round(value, 5),
-                "pnl_sol": round(p["sol_out"] + value - p["sol_in"], 5), "status": p["status"], "play": p.get("play"),
-                "play_label": PLAYS.get(p.get("play") or "", {}).get("label"), "slip_pct": round(p["meta"].get("slip", 0) * 100, 1),
-                "adds": p["meta"].get("adds", 0), "pending": bool(p.get("fill_at")) or p["status"] == "pending", "route": p["meta"].get("route")}
+                "pnl_sol": round(p["sol_out"] + value - p["sol_in"], 5), "status": p["status"],
+                "slip_pct": round(p["meta"].get("slip", 0) * 100, 1), "adds": p["meta"].get("adds", 0),
+                "pending": bool(p.get("fill_at")) or p["status"] == "pending", "route": p["meta"].get("route"),
+                "sell_queued": bool(p.get("_queued")), "leader_holds": self.leader_pos.get((p["wallet"], p["mint"]))}
 
     async def snapshot(self, light: bool = False) -> dict[str, Any]:
         lat = sorted(self.stats["detect_to_order_ms"])
@@ -675,7 +862,8 @@ class CopyTrader:
             "stats": {**{k: v for k, v in self.stats.items() if k != "detect_to_order_ms"},
                       "detect_to_order_ms_p50": round(lat[len(lat) // 2]) if lat else None,
                       "detect_to_order_ms_p90": round(lat[int(len(lat) * 0.9)]) if lat else None},
-            "watch": {"chain": self.chain.snapshot(), "pumpportal": self.pump.snapshot(), "wallets": sum(1 for w in self.wallets.values() if w.get("enabled"))},
+            "watch": {"chain": self.chain.snapshot(), "pumpportal": self.pump.snapshot(), "helius_tx": self.htx.snapshot(),
+                      "wallets": sum(1 for w in self.wallets.values() if w.get("enabled"))},
             "route": self.route(),
         }
         if light:
@@ -692,6 +880,7 @@ class CopyTrader:
                       "today_sol": round(await self.today_pnl(m), 4)}
         eq = await self.db.all("SELECT ts, equity FROM copy_equity WHERE mode=? ORDER BY ts DESC LIMIT 500", (self.c["mode"] if self.c["mode"] != "off" else "demo",))
         out.update(closed=closed, totals=tot, equity=list(reversed(eq)), settings=self.c, defaults=DEFAULT, real_phrase=REAL_PHRASE,
-                   wallets=[{**w, "label_or_short": self.label(a)} for a, w in self.wallets.items()],
+                   wallets=[{**w, "label_or_short": self.label(a), "sol": round(self.leader_sol[a][1], 3) if a in self.leader_sol else None}
+                            for a, w in self.wallets.items()],
                    equity_now=round(await self.equity(self.c["mode"] if self.c["mode"] != "off" else "demo"), 4))
         return out

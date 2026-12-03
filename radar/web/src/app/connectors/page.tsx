@@ -10,7 +10,7 @@ type Conn = {
   signup_url?: string; how?: string; cost: string; state: string; last_test?: number; last_msg?: string; testable: boolean; fields: Field[];
 };
 type Wallet = { address: string; label: string | null; enabled: number; size_sol: number | null; added: number;
-  brain?: { copies: number; win_pct: number | null; pnl_sol: number; trust: number; benched: boolean } | null };
+  brain?: { copies: number; win_pct: number | null; pnl_sol: number } | null };
 
 const STATE_LABEL: Record<string, string> = { needs_key: 'Not connected', saved: 'Saved', connected: 'Connected', error: 'Error' };
 
@@ -95,14 +95,13 @@ function Wallets() {
               <a href={`https://solscan.io/account/${w.address}`} target="_blank" rel="noreferrer" className="num block truncate text-[11px] text-white/40 hover:underline">{w.address}</a>
             </div>
             <label className="flex items-center gap-1 text-[11.5px] text-white/50">◎
-              <input defaultValue={w.size_sol ?? ''} placeholder="default" inputMode="decimal"
+              <input defaultValue={w.size_sol ?? ''} placeholder="match" title="empty = match their share of your money; a number = fixed size for this wallet" inputMode="decimal"
                 onBlur={(e) => save({ ...w, size_sol: e.target.value ? Number(e.target.value) : null })}
                 className="w-16 rounded border border-white/10 bg-black/30 px-1.5 py-0.5 text-white outline-none focus:border-accent" /> per copy
             </label>
             {w.brain && w.brain.copies > 0 && (
               <span className="num text-[11.5px] text-white/55">{w.brain.copies} copies · {w.brain.win_pct}% won ·{' '}
-                <b className={w.brain.pnl_sol >= 0 ? 'text-up' : 'text-down'}>{w.brain.pnl_sol >= 0 ? '+' : '−'}◎{Math.abs(w.brain.pnl_sol).toFixed(3)}</b>
-                {w.brain.benched && <span className="ml-1 text-down">· benched</span>}</span>
+                <b className={w.brain.pnl_sol >= 0 ? 'text-up' : 'text-down'}>{w.brain.pnl_sol >= 0 ? '+' : '−'}◎{Math.abs(w.brain.pnl_sol).toFixed(3)}</b></span>
             )}
             <button onClick={() => confirm(`Stop copying ${w.label || w.address}?`) && api(`/api/copy/wallets/${w.address}`, { method: 'DELETE' }).then(load)}
               className="ml-auto text-[12px] text-white/40 hover:text-down">remove</button>

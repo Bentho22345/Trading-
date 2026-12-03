@@ -40,7 +40,8 @@ async def brain() -> dict[str, Any]:
         ct.brain.get(a)                                     # every followed wallet shows, even before its first copy
     from .copybrain import PLAYS
     return {"wallets": ct.brain.snapshot(labels), "log": list(ct.brain.log)[:80], "plays": {k: v["label"] for k, v in PLAYS.items()},
-            "settings": {"learn_sizing": ct.c["learn_sizing"], "brain_exits": ct.c["exits"]["brain"], "max_chase_pct": ct.c["max_chase_pct"]}}
+            "settings": {"size_mode": ct.c["size_mode"], "bankroll_sol": ct.c["bankroll_sol"], "mirror": ct.c["exits"]["mirror"]},
+            "balances": {a: round(v[1], 3) for a, v in ct.leader_sol.items()}}
 
 
 @router.post("/brain/reset")

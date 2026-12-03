@@ -1,7 +1,8 @@
 # Radar · Copy Trader
 
 The fastest copy trader for the Solana wallets **you** choose. Add wallets on the Connectors page; Radar watches every
-trade they make and copies it the moment it lands — in demo money first, real money when you switch it on.
+trade they make and copies it **exactly** the moment it lands — every buy, every add-on, every sell — in demo money first,
+real money when you switch it on.
 
 ```
 cd radar && docker compose up --build        # → http://localhost:8000
@@ -12,50 +13,59 @@ On Render: the `memecoin-radar` service in the repo's `render.yaml` (Docker, Sta
 
 ## How a copy happens
 
-1. **Seen.** Two watchers race; the first to report a transaction wins (duplicates are dropped by signature):
+1. **Seen.** Three watchers race; the first to report a transaction wins (duplicates are dropped by signature), and a
+   report never waits behind the previous copy:
    - **Chain** — one Solana websocket (your custom RPC → Helius → public node) with a `logsSubscribe` per wallet at
      `processed` commitment, the earliest moment a node knows the transaction exists. pump.fun trades are decoded straight
-     from the program's `TradeEvent` in the logs (mint, side, SOL, tokens, curve reserves — no extra call). Swaps on any
-     other DEX (PumpSwap, Raydium, Jupiter routes…) are read from the transaction: one `getTransaction`, then the wallet's
-     token and SOL balance changes say exactly what it bought or sold.
+     from the program's `TradeEvent` in the logs (no extra call). Swaps on any other DEX are read from the transaction
+     (`getTransaction` polled every ~0.1–0.3 s until it's there): the wallet's token and SOL balance changes say exactly
+     what it bought or sold. A `slotSubscribe` measures how far behind the chain notifications arrive (shown on the dashboard).
+   - **Helius transaction stream** — with a Helius key on a plan that has it, `transactionSubscribe` pushes the full
+     transaction for every wallet at `processed`: any DEX, no lookup.
    - **PumpPortal** — its account stream pushes the wallets' pump.fun / PumpSwap trades the instant PumpPortal sees them
      (needs an API key whose linked wallet holds ≥ 0.02 SOL; capped by `PUMPPORTAL_DAILY_SOL`, default 0.5/day).
-2. **Judged.** The copy brains decide in microseconds: is this wallet benched? how late are we (price already past their
-   fill)? how big did they go vs their usual size? → copy or skip, and how big.
-3. **Sent.** Demo fills on the exact pump.fun bonding-curve / PumpSwap constant-product maths ~0.8 s later (like a real
-   transaction landing). Real money goes out at once by one of two routes (Settings → Execution; Auto picks Lightning when
-   a PumpPortal key is set):
+2. **Sized — the same share of your money.** They spend 10% of their SOL → you spend 10% of the money you gave Radar
+   (Settings → *Money you give Radar*; 0 = your whole demo / trading balance), out of what's left of it. Their SOL balance is
+   read from the chain (all wallets in one call every 10 s, corrected by every trade they make). No trust score, no
+   benching, no minimum, no chase limit — every trade is copied unless you add a filter. Per-copy caps still apply (and the
+   real-money hard cap).
+3. **Sent.** Demo fills on the real liquidity — the exact pump.fun bonding-curve / PumpSwap constant-product maths with the
+   live reserves, or for other DEXes the wallet's own fill price plus fees and impact — ~0.5 s later, like a real
+   transaction landing. Never a ◎0 trade. Real money goes out at once by one of two routes (Settings → Execution; Auto picks
+   Lightning when a PumpPortal key is set):
    - **⚡ PumpPortal Lightning** — the fastest: one HTTPS call, PumpPortal signs and lands the trade from your
      PumpPortal-linked wallet (fund that wallet). The connection is kept warm so a copy never pays a TLS handshake.
    - **Radar trading wallet** — PumpPortal local transaction (Jupiter fallback), signed here with a cached key, sent
      through your RPC.
    Either way the exact fill is read back from the chain afterwards, and a copy always sells through the route that bought it.
-4. **Followed.** Their sells are mirrored by **fraction** (they sell half their bag → you sell half yours). Live prices for
-   the coins you hold come from the same websocket (`logsSubscribe` per coin), PumpPortal and Jupiter; stop loss,
-   take-profit, trailing stop and max hold run on every tick.
+4. **Their sells, mirrored at once by fraction** (they sell half their bag → you sell half yours). A sell that arrives
+   while your buy is still being sent or landing is **queued** and goes out the moment the buy lands — never dropped. A sell
+   every stream missed is caught by the **balance check**: every 3 s the wallet's real token balance for each coin you hold
+   is compared with what we saw; a gap on two checks in a row is sold, and the late report of that same sell can't sell twice.
+   Stop loss / take-profit / trailing / max hold exist but are **off** by default — an exact copy exits when they do.
 
 The dashboard shows each wallet trade as it happens, what the copier did and why, and the internal speed
 (seen → order, p50 / p90).
 
-## The brains
+## The brains (scoreboard)
 
-Per wallet you follow, they learn from every closed copy (real results, after fees and our own delay):
+They never change what gets copied. Per wallet: what copying it has really earned (after fees and our delay), win rate,
+results by how late we got in, and what other exits *would* have earned on the same trades (mirror, mirror + stop,
+take-profit ladder, trailing) — so you can see which wallets are worth following.
 
-- **Trust** — a shrunk average result sets the copy size multiplier (×0.3 … ×2). A wallet that keeps losing (≥ 8 copies,
-  average < −2%, confidently below zero) is **benched**: no copies for 30 min+, then one small probe in four until its
-  probes make money again.
-- **Timing** — results by how far the price had already run past the wallet's fill when we got in; the chase limit shrinks
-  to the last bucket that still makes money.
-- **Exits** — every copy is replayed through five exit styles on its real price path and the wallet's real sells (mirror,
-  mirror + −25% stop, mirror / +100% / −30%, mirror + trailing, take +50% / cut −20%). Each wallet is copied the way that
-  earned the most once it has 8+ paths.
-- **Conviction** — a wallet buying bigger than its usual size gets a bigger copy (√, capped ×0.6 … ×1.6).
+## Going faster
+
+- **Your own RPC** (Connectors → Custom RPC: Helius paid, QuickNode, Triton…) — the biggest win. The public node lags and
+  drops notifications; a paid node sees the wallet's trade hundreds of ms sooner. Watch "ms behind" on the dashboard.
+- **Helius key on a plan with Enhanced WebSockets** — turns on the full-transaction stream (any DEX, no lookup).
+- **PumpPortal key with ≥ 0.02 SOL in its linked wallet** — the fastest pump.fun signal, and Lightning execution.
+- **Lightning route** for real money, a priority fee ≥ 0.001, slippage wide enough that copies don't fail (25%+).
 
 ## Connectors
 
 | | |
 |---|---|
-| Wallets to copy | Addresses (one at a time or a pasted list), names, optional per-wallet size, pause / resume |
+| Wallets to copy | Addresses (one at a time or a pasted list), names, optional fixed per-wallet size (empty = match their share), pause / resume |
 | PumpPortal | Fastest pump.fun / PumpSwap copy signals; price stream for held coins |
 | Helius | Reliable websocket + RPC for the watcher (all DEXes) and for sending |
 | Custom RPC | Your own node (QuickNode, Triton, …) — the biggest speed upgrade; takes priority |
@@ -72,9 +82,9 @@ locked (account or `RADAR_PASSWORD`), your password + a typed confirmation to sw
 
 ```
 backend/radar/
-  watcher.py      chain websocket + PumpPortal stream → leader trades (and prices)
-  copytrader.py   the engine: judge, size, send, mirror sells, exits, records
-  copybrain.py    trust, bench/probe, chase limit, exit-playbook replays
+  watcher.py      chain websocket, Helius transaction stream, PumpPortal stream → leader trades (and prices)
+  copytrader.py   the engine: size by share, send, mirror sells (queue + balance check), optional exits, records
+  copybrain.py    per-wallet scoreboard and exit what-ifs (never decides)
   prices.py       live prices (trades, Jupiter backstop)
   curve.py        exact bonding-curve / PumpSwap fills and marks
   solwallet.py    trading wallet, fast send, settle from the chain
@@ -82,5 +92,5 @@ backend/radar/
 web/src/app       / (copy dashboard) · /brains · /connectors · /settings · /health · auth pages
 ```
 
-Tests: `cd backend && python -m pytest -q` (watcher decoding + any-DEX parsing, engine copy/mirror/exits/real-mode guards,
-brains, API).
+Tests: `cd backend && python -m pytest -q` (watcher decoding + any-DEX parsing, proportional sizing, mirrored / queued /
+balance-check sells, demo liquidity, real-mode guards, scoreboard, API).

@@ -51,7 +51,9 @@ def test_any_dex_swap_is_read_from_balance_changes():
     buy = parse_tx(_tx(w, 10.0, 8.999995, None, 5_000_000), w)            # spent 1 SOL (+ the 5000-lamport fee) on 5M tokens
     assert buy and buy["side"] == "buy" and abs(buy["sol"] - 1.0) < 1e-6 and buy["tokens"] == 5_000_000
     assert abs(buy["price_sol"] - 2e-7) < 1e-12
+    assert buy["wallet_sol_before"] == 10.0 and buy["tokens_after"] == 5_000_000      # their balances, for sizing and sells
     sell = parse_tx(_tx(w, 9.0, 11.499995, 5_000_000, 0), w)              # sold the bag for 2.5 SOL
+    assert sell["tokens_before"] == 5_000_000 and sell["tokens_after"] == 0
     assert sell and sell["side"] == "sell" and abs(sell["sol"] - 2.5) < 1e-6 and sell["tokens"] == 5_000_000
     wrapped = parse_tx(_tx(w, 5.0, 4.999995, None, 1000, wsol=(2.0, 1.0)), w)   # paid with wrapped SOL
     assert wrapped and wrapped["side"] == "buy" and abs(wrapped["sol"] - 1.0) < 1e-6

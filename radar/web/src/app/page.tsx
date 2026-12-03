@@ -8,15 +8,18 @@ import { useLive, useNow } from '@/lib/live';
 
 type Pos = {
   id: number; mode: string; wallet: string; label: string; mint: string; symbol: string | null; opened: number; sol_in: number; sol_out: number;
-  x: number | null; value_sol: number; pnl_sol: number; status: string; play: string; play_label: string; slip_pct: number; adds: number; pending: boolean;
+  x: number | null; value_sol: number; pnl_sol: number; status: string; slip_pct: number; adds: number; pending: boolean;
+  sell_queued: boolean; route: string | null;
 };
 type Feed = { ts: number; wallet: string; label: string; mint: string; symbol: string | null; side: string; sol: number; source: string; action: string; detect_to_order_ms: number };
 type Closed = { id: number; mode: string; label: string; mint: string; symbol: string | null; closed: number; pnl_sol: number; pnl_pct: number | null; exit_reason: string; sol_in: number };
 type Snap = {
   mode: 'off' | 'demo' | 'real'; open: Pos[]; demo_balance: number; feed: Feed[]; closed?: Closed[]; equity?: { ts: number; equity: number }[]; equity_now?: number;
   totals?: Record<'demo' | 'real', { closed: number; win_pct: number | null; pnl_sol: number; today_sol: number }>;
-  stats: { leader_trades: number; copied: number; skipped: number; detect_to_order_ms_p50: number | null; detect_to_order_ms_p90: number | null; first: Record<string, number>; last_error: string | null };
-  watch: { wallets: number; chain: { connected: boolean; endpoint: string; wallets_watched: number; coins_watched: number; last_error: string | null };
+  stats: { leader_trades: number; copied: number; skipped: number; sells_mirrored: number; sells_queued: number; sells_from_balance_check: number;
+    detect_to_order_ms_p50: number | null; detect_to_order_ms_p90: number | null; first: Record<string, number>; last_error: string | null };
+  watch: { wallets: number; chain: { connected: boolean; endpoint: string; wallets_watched: number; coins_watched: number; last_error: string | null; lag_ms_p50: number | null };
+    helius_tx?: { connected: boolean; available: boolean | null; trades: number };
     pumpportal: { enabled: boolean; connected: boolean; trades_90s: number; says?: { text: string }[] } };
   real_phrase?: string; password_set?: boolean; trading_wallet?: { pubkey: string | null; sol: number | null };
   route?: 'lightning' | 'local'; lightning?: { key: boolean; pubkey: string | null; sol: number | null };
@@ -84,7 +87,9 @@ export default function CopyPage() {
           sub={d.stats.detect_to_order_ms_p90 != null ? `p90 ${d.stats.detect_to_order_ms_p90} ms · seen → order` : 'seen → order'} />
         <div className="bg-[var(--color-bg)]/80 p-3">
           <div className="eyebrow">Watcher</div>
-          <div className="mt-1 flex items-center gap-1.5 text-[12px]"><Light on={d.watch.chain.connected} />chain · {d.watch.chain.wallets_watched} wallets</div>
+          <div className="mt-1 flex items-center gap-1.5 text-[12px]"><Light on={d.watch.chain.connected} />chain · {d.watch.chain.wallets_watched} wallets
+            {d.watch.chain.lag_ms_p50 != null && <span className="num text-white/45" title="how far behind the chain wallet notifications arrive (p50)">· {d.watch.chain.lag_ms_p50} ms behind</span>}</div>
+          {d.watch.helius_tx?.available && <div className="flex items-center gap-1.5 text-[12px]"><Light on={d.watch.helius_tx.connected} />Helius tx stream</div>}
           <div className="flex items-center gap-1.5 text-[12px]"><Light on={d.watch.pumpportal.connected} warn={!d.watch.pumpportal.enabled} />
             PumpPortal {d.watch.pumpportal.enabled ? `· ${d.watch.pumpportal.trades_90s}/90s` : '· no key'}</div>
         </div>
@@ -96,7 +101,7 @@ export default function CopyPage() {
         <section className="glass overflow-hidden rounded-2xl">
           <header className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3">
             <span className="h-2 w-2 rounded-full bg-up live-dot" /><b className="text-[13px] uppercase tracking-[0.14em]">Live · your wallets</b>
-            <span className="ml-auto text-[11px] text-white/45">{d.stats.copied} copied · {d.stats.skipped} skipped</span>
+            <span className="ml-auto text-[11px] text-white/45">{d.stats.copied} buys copied · {d.stats.sells_mirrored + d.stats.sells_from_balance_check} sells mirrored</span>
           </header>
           <ul className="max-h-[640px] divide-y divide-white/[0.05] overflow-y-auto">
             <AnimatePresence initial={false}>
@@ -111,7 +116,7 @@ export default function CopyPage() {
                     <span className="num text-white/60">{sol(f.sol, 3)}</span>
                     <span className="ml-auto text-[10px] uppercase tracking-wider text-white/35" title="which feed saw it first">{f.source}</span>
                   </div>
-                  <p className={`mt-0.5 pl-12 text-[11.5px] ${f.action.startsWith('copied') || f.action.startsWith('added') || f.action.includes('→ sold') ? 'text-accent' : f.action.startsWith('error') ? 'text-down' : 'text-white/45'}`}>
+                  <p className={`mt-0.5 pl-12 text-[11.5px] ${f.action.startsWith('copied') || f.action.startsWith('added') || f.action.includes('→ sold') || f.action.includes('→ queued') || f.action.includes('queued') ? 'text-accent' : f.action.startsWith('error') ? 'text-down' : 'text-white/45'}`}>
                     {f.action}{f.detect_to_order_ms != null && (f.action.startsWith('copied') || f.action.startsWith('added')) ? ` · ${f.detect_to_order_ms} ms` : ''}
                   </p>
                 </motion.li>
@@ -130,7 +135,7 @@ export default function CopyPage() {
             <div className="scroll-x">
               <table className="data-table w-full text-[12.5px]">
                 <thead><tr className="text-left text-white/40">
-                  <th className="px-4 py-2">Wallet · coin</th><th>In</th><th>Now</th><th>P&L</th><th className="hidden md:table-cell">Exit style</th><th>Age</th><th /></tr></thead>
+                  <th className="px-4 py-2">Wallet · coin</th><th>In</th><th>Now</th><th>P&L</th><th className="hidden md:table-cell">Status</th><th>Age</th><th /></tr></thead>
                 <tbody>
                   {d.open.map((p) => (
                     <tr key={p.id} className="border-t border-white/[0.05]">
@@ -142,7 +147,7 @@ export default function CopyPage() {
                       <td className="num">{sol(p.sol_in, 3)}{p.adds ? <span className="text-white/40"> +{p.adds}</span> : null}</td>
                       <td className={`num font-bold ${(p.x ?? 1) >= 1 ? 'text-up' : 'text-down'}`}>{p.x != null ? `${p.x.toFixed(2)}×` : '—'}</td>
                       <td className={`num ${p.pnl_sol >= 0 ? 'text-up' : 'text-down'}`}>{signed(p.pnl_sol)}</td>
-                      <td className="hidden text-[11px] text-white/50 md:table-cell">{p.play_label}</td>
+                      <td className="hidden text-[11px] text-white/50 md:table-cell">{p.pending ? 'landing' : p.sell_queued ? <span className="text-warn">sell queued</span> : 'mirroring their sells'}{p.route && p.route !== 'demo' ? ` · ${p.route}` : ''}</td>
                       <td className="num text-white/45">{ago(p.opened, now)}</td>
                       <td className="whitespace-nowrap pr-3 text-right">
                         <button onClick={() => api(`/api/copy/positions/${p.id}/sell`, { method: 'POST', body: JSON.stringify({ fraction: 0.5 }) }).then(load)}

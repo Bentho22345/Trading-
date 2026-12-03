@@ -26,6 +26,6 @@ def test_copy_trader_api():
         o = c.get("/api/copy").json()
         assert o["mode"] == "demo" and o["demo_balance"] == 100 and o["watch"]["wallets"] == 3 and o["real_phrase"]
         b = c.get("/api/copy/brain").json()
-        assert len(b["wallets"]) == 3 and all(w["trust"] == 0.5 for w in b["wallets"]) and len(b["plays"]) == 5
+        assert len(b["wallets"]) == 3 and all(w["copies"] == 0 for w in b["wallets"]) and len(b["plays"]) == 5
         assert c.delete(f"/api/copy/wallets/{W}").json()["ok"] and len(c.get("/api/copy/wallets").json()) == 2
         assert c.post("/api/copy/panic").json()["sold"] == 0 and c.get("/api/copy").json()["mode"] == "off"

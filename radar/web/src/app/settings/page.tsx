@@ -3,9 +3,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 
 type Cfg = {
-  mode: string; size_sol: number; size_mode: 'brain' | 'fixed' | 'ratio'; ratio: number; max_buy_sol: number; max_buy_sol_hard: number; min_leader_sol: number;
-  max_chase_pct: number; max_open: number; max_per_wallet: number; copy_adds: boolean; learn_sizing: boolean; daily_loss_limit_sol: number;
-  exits: { brain: boolean; mirror: boolean; stop_loss_pct: number; take_profit_pct: number; trailing_pct: number; max_hold_min: number };
+  mode: string; size_sol: number; size_mode: 'match' | 'fixed' | 'ratio'; bankroll_sol: number; ratio: number; max_buy_sol: number; max_buy_sol_hard: number;
+  min_leader_sol: number; max_chase_pct: number; max_open: number; max_per_wallet: number; copy_adds: boolean; daily_loss_limit_sol: number;
+  exits: { mirror: boolean; stop_loss_pct: number; take_profit_pct: number; trailing_pct: number; max_hold_min: number };
   exec: { slippage_pct: number; priority_fee_sol: number; route: 'auto' | 'lightning' | 'local' };
 };
 type Overview = { settings: Cfg; demo_balance: number; trading_wallet: { pubkey: string | null; sol: number | null; payout: string | null }; password_set: boolean;
@@ -31,29 +31,35 @@ export default function SettingsPage() {
 
       <Card title="Size">
         <Row label="Sizing">
-          {(['brain', 'fixed', 'ratio'] as const).map((m) => (
+          {(['match', 'fixed', 'ratio'] as const).map((m) => (
             <button key={m} onClick={() => set({ size_mode: m })} className={`rounded-full border px-3 py-1 text-[12px] ${c.size_mode === m ? 'border-accent bg-accent/20' : 'border-white/15 text-white/55'}`}>
-              {m === 'brain' ? 'Brain (earned × conviction)' : m === 'fixed' ? 'Fixed' : 'Ratio of their buy'}</button>))}
+              {m === 'match' ? 'Match their share (exact copy)' : m === 'fixed' ? 'Fixed' : 'Ratio of their buy'}</button>))}
         </Row>
-        <Num label="Base copy size (◎)" v={c.size_sol} on={(v) => set({ size_sol: v })} step={0.01} hint="a wallet's own size (Connectors) overrides this" />
+        {c.size_mode === 'match' && <>
+          <Num label="Money you give Radar (◎, 0 = whole balance)" v={c.bankroll_sol} on={(v) => set({ bankroll_sol: v })} step={0.1}
+            hint="they spend 10% of their SOL → you spend 10% of this (what's left of it). Sells mirror their exact fraction." />
+          <p className="text-[11.5px] text-white/50">Their balance is read live from the chain. Until it's known for a brand-new wallet, a copy uses the fixed size below.</p>
+        </>}
+        <Num label={c.size_mode === 'fixed' ? 'Copy size (◎)' : 'Fallback size (◎)'} v={c.size_sol} on={(v) => set({ size_sol: v })} step={0.01} hint="a wallet's own size (Connectors) overrides everything" />
         {c.size_mode === 'ratio' && <Num label="Ratio of their buy" v={c.ratio} on={(v) => set({ ratio: v })} step={0.01} hint="0.1 = they buy ◎5 → you buy ◎0.5" />}
         <Num label="Max per copy (◎)" v={c.max_buy_sol} on={(v) => set({ max_buy_sol: v })} step={0.1} />
         <Num label="Real-money hard cap (◎)" v={c.max_buy_sol_hard} on={(v) => set({ max_buy_sol_hard: v })} step={0.05} hint="no real copy is ever bigger than this" />
-        <Toggle label="Copy their add-on buys (half size, at most twice)" on={c.copy_adds} set={(v) => set({ copy_adds: v })} />
+        <Toggle label="Copy their add-on buys (every one, sized the same way)" on={c.copy_adds} set={(v) => set({ copy_adds: v })} />
       </Card>
 
       <Card title="Which trades">
-        <Num label="Ignore their buys under (◎)" v={c.min_leader_sol} on={(v) => set({ min_leader_sol: v })} step={0.01} />
-        <Num label="Don't chase past (%)" v={c.max_chase_pct} on={(v) => set({ max_chase_pct: v })} hint="skip when the price already ran this far past their fill (the brains can tighten it per wallet)" />
+        <p className="text-[11.5px] text-white/50">Default: copy every trade exactly. These only exist if you want to filter.</p>
+        <Num label="Ignore their buys under (◎, 0 = copy all)" v={c.min_leader_sol} on={(v) => set({ min_leader_sol: v })} step={0.01} />
+        <Num label="Don't chase past (%, 0 = never skip)" v={c.max_chase_pct} on={(v) => set({ max_chase_pct: v })} hint="skip when the price already ran this far past their fill" />
         <Num label="Max open copies" v={c.max_open} on={(v) => set({ max_open: v })} />
         <Num label="Max open per wallet" v={c.max_per_wallet} on={(v) => set({ max_per_wallet: v })} />
         <Num label="Real daily loss limit (◎, 0 = off)" v={c.daily_loss_limit_sol} on={(v) => set({ daily_loss_limit_sol: v })} step={0.1} />
       </Card>
 
       <Card title="Exits">
-        <Toggle label="Mirror their sells (they sell half their bag → you sell half yours)" on={c.exits.mirror} set={(v) => setEx({ mirror: v })} />
-        <Toggle label="Use each wallet's learned exit style (Brains page)" on={c.exits.brain} set={(v) => setEx({ brain: v })} />
-        <Num label="Stop loss (%)" v={c.exits.stop_loss_pct} on={(v) => setEx({ stop_loss_pct: v })} hint="always on — a learned style can only make it tighter" />
+        <Toggle label="Mirror their sells (they sell half their bag → you sell half yours, at once)" on={c.exits.mirror} set={(v) => setEx({ mirror: v })} />
+        <p className="text-[11.5px] text-white/50">The rest are off by default — an exact copy exits only when they do.</p>
+        <Num label="Stop loss (%, 0 = off)" v={c.exits.stop_loss_pct} on={(v) => setEx({ stop_loss_pct: v })} />
         <Num label="Take profit (%, 0 = off)" v={c.exits.take_profit_pct} on={(v) => setEx({ take_profit_pct: v })} />
         <Num label="Trailing stop (%, 0 = off)" v={c.exits.trailing_pct} on={(v) => setEx({ trailing_pct: v })} hint="arms at +20%" />
         <Num label="Max hold (min, 0 = off)" v={c.exits.max_hold_min} on={(v) => setEx({ max_hold_min: v })} />
