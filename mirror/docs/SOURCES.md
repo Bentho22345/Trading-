@@ -126,5 +126,26 @@ Fetched with `scripts/fetch_fixtures.py`. These are raw program activity, so the
 - Raydium LaunchLab changelogs (2026-08-17 / 09-09) not yet read in full; LaunchLab executes via the Jupiter fallback until then.
 - Jito tip-account retrieval and BAM endpoints; Jito sender is off by default.
 - Jupiter Swap v2 API key requirement: the config reads `JUPITER_API_KEY` from the environment if set.
-- Native builders must be checked with `simulateTransaction` (sigVerify false, real funded signer) on the server before first use. The startup self-test does this and pauses a venue on failure.
-- Region RTT probe (`scripts/region_probe`): must run from the candidate servers.
+- Native builders must be checked with `simulateTransaction` (sigVerify false, real funded signer) on the server before first use. **The automatic startup self-test is not built yet** (see DECISIONS); do this by hand before going live.
+- Region RTT: `scripts/region_probe` is built; it must run from the candidate servers (no direct DNS from the build sandbox).
+- **Telegram Bot API (all `TODO_VERIFY`; core.telegram.org was unreachable from the sandbox):** base `https://api.telegram.org/bot<token>/<method>`; `getUpdates` {offset, timeout, allowed_updates}; `sendMessage` {chat_id, text, parse_mode "HTML", reply_markup.inline_keyboard}; `answerCallbackQuery`; `getMe`; 429 responses carry `parameters.retry_after`; message text ≤ 4096 chars; callback data ≤ 64 bytes. Check each against https://core.telegram.org/bots/api before enabling Telegram.
+- Pump `creator_fee_configurable` semantics: `TODO_VERIFY`.
+- Sweep to a cold address: config field validated, feature not implemented (no outbound transfer code exists at all).
+
+## Findings, 2026-12-02/03
+
+### Pump TradeEvent (self-CPI event, verified against fixtures)
+- Instruction data = 8-byte anchor event prefix `e445a52e51cb9a1d`, then discriminator `[189,219,127,211,78,230,97,238]`, then: mint, sol_amount, token_amount, is_buy, user, timestamp, virtual_sol/token_reserves, real_sol/token_reserves, fee_recipient, fee_basis_points, fee, creator, creator_fee_basis_points, creator_fee, track_volume, total_unclaimed_tokens, total_claimed_tokens, current_sol_volume, last_update_timestamp, ix_name (u32 length + bytes), mayhem_mode, cashback_fee_basis_points, cashback, buyback_fee_basis_points, buyback_fee, shareholders (vec of 34-byte entries), quote_mint, quote_amount, virtual_quote_reserves, real_quote_reserves, …
+- Older events stop earlier; the parser tolerates EOF for the newer fields. Curve seeding is used only when the parse reaches `quote_mint`.
+- Test `crates/venues/tests/trade_event.rs` reprices every fixture event from its post-trade reserves: **all non-mayhem events match within 0.2%**.
+- **Mayhem-mode events don't:** some report zero fees and amounts that don't follow the constant-product curve. Hence the operator decision to ignore mayhem coins (CHANGELOG 2026-12-02). PumpSwap Buy/Sell events carry no mayhem flag; the pool account's `is_mayhem_mode` is used instead.
+
+### Upgradeable loader layout (version guard)
+`solana-loader-v3-interface` 9.0.0, `src/state.rs` (crate source from static.crates.io, 2026-12-03): `UpgradeableLoaderState` = Uninitialized | Buffer{authority} | Program{programdata_address} | ProgramData{slot, upgrade_authority}; bincode u32 tag. Program account = 36 bytes, ProgramData metadata = 45 bytes.
+
+### Deploy images (Docker Hub, 2026-12-03)
+`rust:1.100.1-trixie`, `debian:trixie-slim`, `prom/prometheus:v3.16.0`, `grafana/grafana:13.0` exist (HTTP 200 on the tag API). Pin by digest for production.
+
+### Dependency audit (cargo audit, 2026-12-03)
+- RUSTSEC-2026-0459 (`libsqlite3-sys` 0.36.0, bundled SQLite CVE-2026-119375, medium): fixed by moving to rusqlite 0.41 (libsqlite3-sys 0.39.1).
+- Remaining warnings, not vulnerabilities: `bincode` 1.3.3 unmaintained (RUSTSEC-2025-0141, via Solana crates), `chrono` unmaintained (RUSTSEC-2026-0543).

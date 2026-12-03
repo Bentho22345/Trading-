@@ -36,3 +36,9 @@ Server: a high-frequency VPS or bare metal near stake. Estimate **$100–500/mo*
 **Bottom line:** realistic all-in totals are about **$150–550/mo** (Tier 1-lite), **$600–1,000/mo** (Tier 1), **$700–1,200+/mo** (Tier 2) and **$1,200–3,000/mo** (Tier 3). Same-slot copying at ≥60% is only plausible at Tier 3, and even then it is not guaranteed. Every one of these numbers is a target to measure, not a promise.
 
 All figures come from vendor docs or press found by search on 2026-12-02 (see SOURCES.md). Recheck before buying anything.
+
+## Limits of what's built (Tier 3 path)
+- **No FEC recovery.** The deshredder rebuilds entry batches from data shreds only. If any data shred of a batch is lost, the batch is skipped (no Reed-Solomon reconstruction from coding shreds). The gRPC/WS feeds still deliver that transaction, just later. On a lossy link this erodes the Tier 3 advantage; measure the skip rate before paying for shreds.
+- **Shred packet format is `TODO_VERIFY`** against the purchased feed (assumed: one raw shred per datagram, no wrapper). The multicast group and interface for DoubleZero come from your subscription.
+- **Jito is off and its tip isn't added.** Helius Sender already routes through Jito; enabling the Jito sender separately would need its own tip instruction, which is not implemented.
+- **WS fallback feeds subscribe to the leader list at startup.** Wallets added at runtime are covered by gRPC immediately and by WS after a restart.

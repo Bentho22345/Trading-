@@ -33,5 +33,18 @@ The user asked for the full build without stopping at checkpoints. Each open que
 - **Exact decode from balances.** Meta decode is venue-agnostic: it uses the leader's token and SOL deltas, minus fee, tips and rent. Instruction tables only identify the venue and pool. Routed trades (Jupiter, terminals) are therefore decoded exactly. See `crates/venues/src/decode.rs`.
 - **Raw (pre-execution) decode** is estimated. It returns nothing when ambiguous, so the copy waits for the executed tx.
 - **No RPC in the hot path.** Pool, curve, fee-config, leader and wallet state are streamed into memory (account subscriptions). RPC is used only at startup, for reconciliation and for the blockhash backup.
-- **Builder validation.** At startup, every native builder is simulated (`sigVerify:false`, `replaceRecentBlockhash`) against the live program with the real wallet as signer. A failing venue is paused and falls back to Jupiter.
-- **Version guard.** Startup reads each venue's program-data last-upgrade slot and compares it with `docs/SOURCES.md`. If a venue changed, it is paused for review, with a Telegram alert.
+- **Builder validation: NOT built yet.** The plan was to simulate every native builder at startup (`sigVerify:false`, `replaceRecentBlockhash`, real wallet as signer) and pause failing venues. What exists: unit tests of the builders against real mainnet account snapshots, plus the startup check that each program is executable. Simulate the first live buy manually (or keep `max_trade_sol` tiny) until this is added.
+- **Version guard (alert only).** Startup reads each venue program's ProgramData deploy slot, stores the first value seen as a baseline, and raises a critical alert when it changes. It does **not** pause the venue automatically: `/pause` and review.
+
+## Build-out decisions (2026-12-02/03)
+| Decision | Why |
+|---|---|
+| **Mayhem-mode coins are ignored entirely**, and unverifiable pump coins are skipped | Operator decision. Mayhem trades don't follow the constant-product curve (see SOURCES) |
+| Telegram via the raw Bot API (reqwest), not teloxide | Smaller dependency surface; the handful of methods we need. Endpoint details are `TODO_VERIFY` (docs unreachable from the build sandbox) |
+| PWA is static HTML/CSS/JS with no npm dependencies | Nothing to audit or build; served by the API process |
+| **Connectors page** (operator request): paste/test API keys, add/track/copy/remove wallets at runtime | Secrets in a 0600 file, masked in every response; private keys and seed phrases refused; wallet changes rewrite `leaders.toml` and apply without restart |
+| Scout grades on *followability* (our PnL entering k slots late) rather than raw PnL | Raw PnL rewards wallets that can't be copied. Per-slot price penalty is an assumption (150 bps/leg/slot) to calibrate from your own shadow tracking error |
+| Scout does not detect insiders, wash trading or funding graphs | Needs data the bot doesn't record; not in scope without asking |
+| Daily digest uses the server's local time (`TZ`) | No time-zone database in the binary; `telegram.timezone` is informational |
+| Docker is shadow-only; live runs under systemd | Encrypted systemd credentials keep the key off disk; containers can't use them |
+| CI pins `actions/checkout@v4` and installs `cargo-audit` via cargo | Fewest third-party actions; pin to a commit SHA you verify |
