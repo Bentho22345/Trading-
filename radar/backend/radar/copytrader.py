@@ -48,9 +48,13 @@ DEFAULT: dict[str, Any] = {
     "max_open": 100,
     "max_per_wallet": 50,
     "copy_adds": True,                  # copy their add-on buys into the same position, sized the same way
+    "min_leader_hold_s": 0,             # opt-in: skip wallets that usually flip faster than this (s; needs 5+ of their round trips)
+    "max_crowd": 0,                     # opt-in: skip when more than this many other buys hit the coin in their slot (0 = off)
     "daily_loss_limit_sol": 0.0,        # real money: stop copying for the day after losing this much (0 = off)
-    "exits": {"mirror": True, "stop_loss_pct": 0, "take_profit_pct": 0, "trailing_pct": 0, "max_hold_min": 0},
+    "exits": {"mirror": True, "stop_loss_pct": 0, "take_profit_pct": 0, "trailing_pct": 0, "max_hold_min": 0,
+              "early_exit_pct": 0},     # opt-in: take profit at this % of the wallet's typical gain (sell before their dump)
     "exec": {"slippage_pct": 25, "priority_fee_sol": 0.001,
+             "jito": False, "jito_tip_sol": 0.0002,   # also send through Jito (bundle with a tip; Lightning: Jito-only)
              "route": "auto"},          # auto (Lightning when a PumpPortal key is set) | lightning | local (Radar's trading wallet)
 }
 
@@ -70,18 +74,45 @@ def validate(c: dict[str, Any]) -> dict[str, Any]:
     c["size_mode"] = c["size_mode"] if c["size_mode"] in ("match", "fixed", "ratio") else "match"
     for k, lo, hi in (("size_sol", 0.001, 100), ("bankroll_sol", 0, 100000), ("ratio", 0.001, 10), ("max_buy_sol", 0.001, 500),
                       ("max_buy_sol_hard", 0.001, 50), ("min_leader_sol", 0, 1000), ("max_chase_pct", 0, 500), ("max_open", 1, 500),
-                      ("max_per_wallet", 1, 500), ("daily_loss_limit_sol", 0, 1000)):
+                      ("max_per_wallet", 1, 500), ("daily_loss_limit_sol", 0, 1000), ("min_leader_hold_s", 0, 86400), ("max_crowd", 0, 1000)):
         c[k] = max(lo, min(hi, float(c[k])))
-    c["max_open"], c["max_per_wallet"] = int(c["max_open"]), int(c["max_per_wallet"])
+    c["max_open"], c["max_per_wallet"], c["max_crowd"] = int(c["max_open"]), int(c["max_per_wallet"]), int(c["max_crowd"])
     e = c["exits"]
     e["mirror"] = bool(e.get("mirror", True))
-    for k, lo, hi in (("stop_loss_pct", 0, 95), ("take_profit_pct", 0, 5000), ("trailing_pct", 0, 95), ("max_hold_min", 0, 100000)):
+    for k, lo, hi in (("stop_loss_pct", 0, 95), ("take_profit_pct", 0, 5000), ("trailing_pct", 0, 95), ("max_hold_min", 0, 100000), ("early_exit_pct", 0, 100)):
         e[k] = max(lo, min(hi, float(e[k])))
     x = c["exec"]
     x["slippage_pct"] = max(1, min(99, float(x["slippage_pct"])))
     x["priority_fee_sol"] = max(0.0, min(0.05, float(x["priority_fee_sol"])))
     x["route"] = x["route"] if x["route"] in ("auto", "lightning", "local") else "auto"
+    x["jito"] = bool(x.get("jito"))
+    x["jito_tip_sol"] = max(0.00001, min(0.05, float(x.get("jito_tip_sol") or 0.0002)))
     return c
+
+
+def attribution(p: dict[str, Any]) -> dict[str, Any]:
+    """Where a copy's result came from, vs the wallet's own prices on the same trade (all in SOL, for your size):
+    their_result — what you'd have made at their entry and exit prices; entry_cost — paying more than they did (coming in
+    after them and the other copiers); exit_cost — selling for less than they did (selling into their dump); fees."""
+    m = p.get("meta") or {}
+    tok, sold = float(p.get("tokens") or 0), float(m.get("sold_tok") or 0)
+    out: dict[str, Any] = {"pnl": round(float(p.get("pnl_sol") or (p["sol_out"] - p["sol_in"])), 6),
+                           "fees": round(float(m.get("fees_in", 0)) + float(m.get("fees_out", 0)), 6)}
+    if not tok or not m.get("l_tok"):
+        return out
+    lpx = m["l_sol"] / m["l_tok"]
+    our_in = max(0.0, p["sol_in"] - m.get("fees_in", 0)) / tok
+    out["entry_cost"] = round(tok * (our_in - lpx), 6)
+    out["entry_gap_pct"] = round((our_in / lpx - 1) * 100, 2) if lpx else None
+    if m.get("lx_tok") and sold:
+        lxp = m["lx_sol"] / m["lx_tok"]
+        our_out = (p["sol_out"] + m.get("fees_out", 0)) / sold
+        out["exit_cost"] = round(sold * (lxp - our_out), 6)
+        out["exit_gap_pct"] = round((our_out / lxp - 1) * 100, 2) if lxp else None
+        out["their_result"] = round(tok * (lxp - lpx), 6)
+        out["their_pct"] = round((lxp / lpx - 1) * 100, 2) if lpx else None
+        out["other"] = round(out["pnl"] - (out["their_result"] - out["entry_cost"] - out["exit_cost"] - out["fees"]), 6)
+    return out
 
 
 class CopyTrader:
@@ -103,6 +134,8 @@ class CopyTrader:
         self.inflight: dict[tuple[str, str], list[tuple[float, str]]] = {}   # buys being sent -> sells that arrived meanwhile
         self.recon_credit: dict[tuple[str, str], float] = {}       # tokens of their sells already mirrored by the balance check
         self._recon_i = 0
+        self.rpc_ms: list[float] = []
+        self.lrt: dict[tuple[str, str], dict[str, float]] = {}       # their open round trip per coin (for hold time / result)
         self._demo: dict[str, Any] | None = None
         self.feed: deque[dict[str, Any]] = deque(maxlen=150)
         self.symbols: dict[str, str] = {}
@@ -126,6 +159,7 @@ class CopyTrader:
                 saved.pop(k, None)
             saved["exits"] = {"mirror": True}
         self.c = validate(merge(DEFAULT, saved))
+        self._apply_exec()
         if upgrade:
             await self.cfg.kv_set("copy:cfg", self.c)
         self.brain.restore(await self.cfg.kv_get("copy:brain"))
@@ -170,8 +204,12 @@ class CopyTrader:
                             await self.wallet.refresh_balance()
                     if n % 3 == 0:
                         await self.reconcile()
+                    if self.c["exec"]["jito"] and n % 600 == 1 and hasattr(self.wallet, "refresh_tip_accounts"):
+                        await self.wallet.refresh_tip_accounts()
                     if n % 10 == 0:
                         await self.refresh_leader_balances()
+                    if n % 15 == 2:
+                        await self.ping_rpc()
                     if n % 60 == 0:
                         await self.equity_tick()
                 except Exception as e:  # noqa: BLE001
@@ -217,6 +255,10 @@ class CopyTrader:
         w = self.wallets.get(wallet) or {}
         return w.get("label") or f"{wallet[:4]}…{wallet[-4:]}"
 
+    def _apply_exec(self) -> None:
+        x = self.c["exec"]
+        self.wallet.jito_tip = x["jito_tip_sol"] if x["jito"] else 0.0
+
     def route(self) -> str:
         """Where real copies execute: PumpPortal Lightning (one call, PumpPortal signs and lands it — fastest) or Radar's own
         trading wallet (PumpPortal local transaction / Jupiter, signed here, sent through your RPC)."""
@@ -229,6 +271,7 @@ class CopyTrader:
     async def save(self, patch: dict[str, Any]) -> dict[str, Any]:
         patch = {k: v for k, v in (patch or {}).items() if k != "mode"}        # mode has its own guarded path
         self.c = validate(merge(self.c, patch))
+        self._apply_exec()
         await self.cfg.kv_set("copy:cfg", self.c)
         await self.publish(force=True)
         return self.c
@@ -305,6 +348,7 @@ class CopyTrader:
         self.leader_pos[key] = before + tokens if t["side"] == "buy" else max(0.0, before - tokens)
         if t["side"] == "sell" and t.get("tokens_after") is not None:
             self.leader_pos[key] = float(t["tokens_after"])
+        self._round_trip(key, t, float(t.get("sol") or 0), float(t.get("tokens") or 0))
         lsol = float(t.get("sol") or 0)
         bal = t.get("wallet_sol_before")
         if bal is None and t["wallet"] in self.leader_sol:
@@ -313,6 +357,27 @@ class CopyTrader:
         if bal is not None:
             self.leader_sol[t["wallet"]] = (time.time(), max(0.0, float(bal) - lsol if t["side"] == "buy" else float(bal) + lsol))
         return w, before, tokens
+
+    def _round_trip(self, key: tuple[str, str], t: dict[str, Any], sol: float, tokens: float) -> None:
+        """Their own trade from first buy to exit: how long they hold and what they make (feeds the scoreboard and filters)."""
+        r = self.lrt.get(key)
+        if t["side"] == "buy":
+            if not r:
+                r = self.lrt[key] = {"t0": time.time(), "sol_in": 0.0, "tok_in": 0.0, "sol_out": 0.0, "tok_out": 0.0, "peak": 0.0}
+            r["sol_in"] += sol
+            r["tok_in"] += tokens
+            r["peak"] = max(r["peak"], self.leader_pos.get(key, 0.0))
+            return
+        if not r or not r["tok_in"]:
+            return
+        r["sol_out"] += sol
+        r["tok_out"] += tokens
+        if self.leader_pos.get(key, 0.0) <= max(r["peak"], r["tok_in"]) * 0.005:   # they're out: book it
+            self.lrt.pop(key, None)
+            mult = (r["sol_out"] / r["tok_out"]) / (r["sol_in"] / r["tok_in"]) if r["tok_out"] else 0.0
+            self.brain.leader_round_trip(key[0], time.time() - r["t0"], mult, r["sol_out"] - r["sol_in"] * min(1.0, r["tok_out"] / r["tok_in"]),
+                                         r["sol_in"])
+            self._brain_dirty = self._brain_dirty or time.time()
 
     def _after_buy(self, t: dict[str, Any]) -> None:
         if t["side"] == "buy" and t.get("tokens_after") is None and self.c["mode"] != "off":
@@ -437,6 +502,16 @@ class CopyTrader:
         if c["max_chase_pct"] and slip > c["max_chase_pct"] / 100:
             self.stats["skipped"] += 1
             return f"skipped: price already {slip * 100:+.0f}% past their fill (your limit {c['max_chase_pct']:.0f}%)", None
+        if c["min_leader_hold_s"]:
+            ls = self.brain.leader_stats(t["wallet"])
+            if ls["n"] >= 5 and ls["median_hold_s"] < c["min_leader_hold_s"]:
+                self.stats["skipped"] += 1
+                return f"skipped: this wallet usually flips in {ls['median_hold_s']:.0f}s (your minimum {c['min_leader_hold_s']:.0f}s)", None
+        if c["max_crowd"] and t.get("slot") and not holding:
+            crowd = await self._crowd(t)
+            if crowd is not None and crowd > c["max_crowd"]:
+                self.stats["skipped"] += 1
+                return f"skipped: {crowd} other buys hit it in their slot (your limit {c['max_crowd']})", None
         size, why = await self.size_for(t, w, mode)
         size = min(size, c["max_buy_sol"], c["max_buy_sol_hard"] if mode == "real" else 1e9)
         if mode == "demo":
@@ -479,6 +554,8 @@ class CopyTrader:
         acted = []
         for p in hit:
             p.pop("_recon", None)
+            p["meta"]["lx_sol"] = p["meta"].get("lx_sol", 0.0) + float(t.get("sol") or 0)
+            p["meta"]["lx_tok"] = p["meta"].get("lx_tok", 0.0) + sold
             self.brain.leader_sold(p["id"], frac)
             if self.c["exits"]["mirror"]:
                 left = p["tokens_left"] * (1 - frac)
@@ -511,10 +588,39 @@ class CopyTrader:
         if bal is not None and bal > self.leader_pos.get(key, 0.0):
             self.leader_pos[key] = bal
 
+    async def _crowd(self, t: dict[str, Any]) -> int | None:
+        """How many other transactions touched the coin in the wallet's slot or the next one (other copiers, bots)."""
+        try:
+            sigs = await asyncio.wait_for(self._rpc("getSignaturesForAddress", [t["mint"], {"limit": 50, "commitment": "confirmed"}]), 1.5)
+        except Exception:  # noqa: BLE001
+            return None
+        base = str(t["sig"]).split(":")[0]
+        return sum(1 for x in sigs or [] if x.get("slot") in (t["slot"], t["slot"] + 1) and x.get("signature") != base)
+
     # ---------------- missed sells: their real token balance ----------------
     async def _rpc(self, method: str, params: list[Any]) -> Any:
         r = await self.chain.http.post(self.ep.http, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, timeout=4)
         return r.json().get("result")
+
+    async def ping_rpc(self) -> None:
+        """Round trip to your RPC (getSlot): the floor under every lookup and send — shows whether a closer / paid node helps."""
+        t0 = time.perf_counter()
+        try:
+            await self._rpc("getSlot", [{"commitment": "processed"}])
+        except Exception:  # noqa: BLE001
+            return
+        self.rpc_ms = (self.rpc_ms + [(time.perf_counter() - t0) * 1000])[-40:]
+
+    def speed(self) -> dict[str, Any]:
+        """What's on and what would make copies land sooner (the Settings checklist)."""
+        def p50(v: list[float]) -> int | None:
+            return round(sorted(v)[len(v) // 2]) if v else None
+        pp = self.pump.snapshot()
+        return {"rpc_ms": p50(self.rpc_ms), "chain_lag_ms": p50(self.chain.lag_ms), "custom_rpc": bool(self.ep.custom_http),
+                "helius": bool(self.ep.helius_key), "tx_stream": bool(self.htx.available), "tx_stream_url": bool(self.htx.url),
+                "pumpportal_stream": bool(pp.get("enabled")) and bool(pp.get("connected")), "route": self.route(),
+                "jito": self.c["exec"]["jito"], "priority_fee_sol": self.c["exec"]["priority_fee_sol"],
+                "region": os.environ.get("RADAR_REGION") or os.environ.get("RENDER_REGION")}
 
     async def refresh_leader_balances(self, only: list[str] | None = None) -> None:
         """Every followed wallet's SOL balance (one call per 100), for sizing copies by the share of their money they spend."""
@@ -563,6 +669,8 @@ class CopyTrader:
                 continue
             p.pop("_recon", None)
             frac = 1.0 if bal <= think * 0.05 else 1 - bal / think
+            if frac >= 1.0:
+                self.lrt.pop(key, None)                                          # their exit wasn't seen: no hold/result to book
             self.recon_credit[key] = self.recon_credit.get(key, 0.0) + (think - bal)
             self.leader_pos[key] = bal
             self.stats["sells_from_balance_check"] += 1
@@ -602,6 +710,8 @@ class CopyTrader:
             if tokens <= 0:                                                  # any other DEX: their own fill price + fees/impact
                 tokens = size * 0.985 / (px * 1.02)
         sol_in = size + prio
+        fee_rate = mkt[2] if mkt else (0.015 if mode != "real" else 0.01)
+        fees_in = prio + size * fee_rate
         lat = (time.time() - t0) * 1000
         if holding:                                                          # an add-on buy: same position, more of it
             p = holding
@@ -611,10 +721,16 @@ class CopyTrader:
             p["curve_s"] = (p.get("curve_s") or 0) + (curve_s or 0) if curve_s is not None else p.get("curve_s")
             p["entry_price_sol"] = p["sol_in"] / p["tokens"] if p["tokens"] else p["entry_price_sol"]
             p["meta"]["adds"] = p["meta"].get("adds", 0) + 1
+            m = p["meta"]
+            m["l_sol"] = m.get("l_sol", 0.0) + float(t.get("sol") or 0)
+            m["l_tok"] = m.get("l_tok", 0.0) + float(t.get("tokens") or 0)
+            m["fees_in"] = m.get("fees_in", 0.0) + fees_in
             await self._persist(p)
         else:
             meta = {"slip": round(slip, 4), "leader_sol": t.get("sol"), "leader_bal": t.get("_leader_bal"),
-                    "source": t.get("source"), "adds": 0, "route": route}
+                    "source": t.get("source"), "adds": 0, "route": route, "l_sol": float(t.get("sol") or 0),
+                    "l_tok": float(t.get("tokens") or 0), "fees_in": fees_in, "fees_out": 0.0, "lx_sol": 0.0, "lx_tok": 0.0,
+                    "sold_tok": 0.0, "delay_ms": round((time.time() - (t.get("detected") or time.time())) * 1000)}
             pid = await self.db.exec(
                 "INSERT INTO copy_positions (mode, wallet, mint, symbol, opened, entry_price_sol, leader_price_sol, sol_in, tokens, tokens_left, "
                 "sol_out, peak_price_sol, last_price_sol, status, buy_sig, leader_sig, curve_s, play, meta_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -731,10 +847,14 @@ class CopyTrader:
                 await self._demo_add(got)
             p["tokens_left"] = max(0.0, p["tokens_left"] - qty)
             p["sol_out"] += got
+            mk = self.prices.market(p["mint"])
+            p["meta"]["fees_out"] = p["meta"].get("fees_out", 0.0) + prio + got * (mk[2] if mk else 0.015 if p["mode"] != "real" else 0.01)
+            p["meta"]["sold_tok"] = p["meta"].get("sold_tok", 0.0) + qty
             closing = p["tokens_left"] <= p["tokens"] * 0.001
             await self._order(p["mode"], p["id"], "sell", p["mint"], got, qty, px, sig, "filled", None, reason, (time.time() - t0) * 1000)
             if closing:
                 p.update(status="closed", exit_reason=reason, closed=time.time(), pnl_sol=p["sol_out"] - p["sol_in"])
+                p["meta"]["attr"] = attribution(p)
                 self.open.pop(p["id"], None)
                 net = p["sol_out"] / p["sol_in"] - 1 if p["sol_in"] else 0.0
                 self.brain.close(p["id"], net, p["pnl_sol"])
@@ -792,6 +912,11 @@ class CopyTrader:
                 self.brain.step(p["id"], x)
                 stop = ex["stop_loss_pct"] / 100
                 tp = ex["take_profit_pct"] / 100 if ex["take_profit_pct"] else None
+                if ex["early_exit_pct"]:
+                    ls = self.brain.leader_stats(p["wallet"])
+                    if ls["n"] >= 5 and ls["median_mult"] > 1.02:
+                        early = (ls["median_mult"] - 1) * ex["early_exit_pct"] / 100
+                        tp = min(tp, early) if tp else early
                 arm, trail = (0.2, ex["trailing_pct"] / 100) if ex["trailing_pct"] else (None, None)
                 reason = None
                 if stop and x <= 1 - stop:
@@ -908,7 +1033,8 @@ class CopyTrader:
                       "detect_to_order_ms_p90": round(lat[int(len(lat) * 0.9)]) if lat else None},
             "watch": {"chain": self.chain.snapshot(), "pumpportal": self.pump.snapshot(), "helius_tx": self.htx.snapshot(),
                       "wallets": sum(1 for w in self.wallets.values() if w.get("enabled"))},
-            "route": self.route(),
+            "route": self.route(), "speed": self.speed(),
+            "jito": getattr(self.wallet, "jito_stats", None),
         }
         if light:
             return out

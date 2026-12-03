@@ -38,7 +38,10 @@ On Render: the `memecoin-radar` service in the repo's `render.yaml` (Docker, Sta
    - **Radar trading wallet** — PumpPortal local transaction (Jupiter fallback), signed here with a cached key, sent
      through your RPC.
    Either way the exact fill is read back from the chain afterwards, and a copy always sells through the route that bought it.
-4. **Their sells, mirrored at once by fraction** (they sell half their bag → you sell half yours). A sell that arrives
+4. **Their sells, mirrored at once by their exact fraction** — they sell 1% of their bag, you sell 1% of yours, every time;
+   ten tiny sells are ten tiny sells. Their bag is read from the chain after each of their buys (it may include coins they
+   bought before you followed them), and anything that *looks* like "all of it" is checked against their real balance before
+   your whole copy is sold. A sell that arrives
    while your buy is still being sent or landing is **queued** and goes out the moment the buy lands — never dropped. A sell
    every stream missed is caught by the **balance check**: every 3 s the wallet's real token balance for each coin you hold
    is compared with what we saw; a gap on two checks in a row is sold, and the late report of that same sell can't sell twice.
@@ -53,13 +56,37 @@ They never change what gets copied. Per wallet: what copying it has really earne
 results by how late we got in, and what other exits *would* have earned on the same trades (mirror, mirror + stop,
 take-profit ladder, trailing) — so you can see which wallets are worth following.
 
+## Where the money went (Brains page)
+
+Every closed copy is compared with the wallet's own prices on the same trade, for your size: **what they made**, minus
+what you **paid more on the way in** (coming in after them and the other copiers), minus what you **got less on the way out**
+(selling into their sell), minus **fees** = your result. Next to it: their own round trips — how many, how often they win,
+how long they usually hold (⚡ = mostly flips under 30 s), their usual result. `GET /api/copy/analysis` has the numbers.
+
+## Opt-in filters (Settings — all off by default)
+
+- **Skip fast flippers** — wallets whose usual hold is shorter than N seconds (from 5+ of their round trips): you can't win a
+  5-second flip from behind.
+- **Skip crowded buys** — more than N other transactions hit the coin in their slot or the next (other copiers/bots got there first).
+- **Early exit** — take profit at X% of the wallet's usual gain, so you're out before their sell hits the price.
+- Price-gap limit, minimum buy, stop / take-profit / trailing / max hold.
+
 ## Going faster
 
 - **Your own RPC** (Connectors → Custom RPC: Helius paid, QuickNode, Triton…) — the biggest win. The public node lags and
   drops notifications; a paid node sees the wallet's trade hundreds of ms sooner. Watch "ms behind" on the dashboard.
 - **Helius key on a plan with Enhanced WebSockets** — turns on the full-transaction stream (any DEX, no lookup).
 - **PumpPortal key with ≥ 0.02 SOL in its linked wallet** — the fastest pump.fun signal, and Lightning execution.
+- **A Geyser-backed transaction websocket** (Triton, QuickNode, Shyft… — any URL that speaks `transactionSubscribe`):
+  Connectors → Custom RPC → *Transaction-stream WSS*. Same stream as Helius's, from your provider.
+- **Jito** (Settings → Execution): the trading-wallet route sends every swap to your RPC *and* to Jito as a bundle
+  `[swap, tip]` at once — whichever lands first; the tip is only paid when the bundle is what lands. On Lightning it sends
+  through Jito only.
 - **Lightning route** for real money, a priority fee ≥ 0.001, slippage wide enough that copies don't fail (25%+).
+- **Host near the validators.** Settings shows the round trip to your RPC; over ~60 ms, run the service in Frankfurt,
+  Amsterdam or New York (on Render the region is fixed at creation: create the service again with region Frankfurt, copy
+  your Connectors keys over, then delete the old one), or pick an RPC endpoint in your server's region.
+- The **Speed checklist** on Settings shows which of these are on.
 
 ## Connectors
 

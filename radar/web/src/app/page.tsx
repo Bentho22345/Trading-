@@ -22,7 +22,7 @@ type Snap = {
     helius_tx?: { connected: boolean; available: boolean | null; trades: number };
     pumpportal: { enabled: boolean; connected: boolean; trades_90s: number; says?: { text: string }[] } };
   real_phrase?: string; password_set?: boolean; trading_wallet?: { pubkey: string | null; sol: number | null };
-  route?: 'lightning' | 'local'; lightning?: { key: boolean; pubkey: string | null; sol: number | null };
+  route?: 'lightning' | 'local'; speed?: { rpc_ms: number | null; chain_lag_ms: number | null }; lightning?: { key: boolean; pubkey: string | null; sol: number | null };
 };
 
 const sym = (s: string | null, mint: string) => (s ? `$${s}` : `${mint.slice(0, 4)}…${mint.slice(-4)}`);
@@ -84,7 +84,7 @@ export default function CopyPage() {
         <Stat label="Open copies" value={String(d.open.filter((p) => p.mode === mode).length)} />
         <Stat label="Wallets" value={String(d.watch.wallets)} sub={`${d.stats.leader_trades} trades seen`} />
         <Stat label="Speed" value={d.stats.detect_to_order_ms_p50 != null ? `${d.stats.detect_to_order_ms_p50} ms` : '—'}
-          sub={d.stats.detect_to_order_ms_p90 != null ? `p90 ${d.stats.detect_to_order_ms_p90} ms · seen → order` : 'seen → order'} />
+          sub={`${d.stats.detect_to_order_ms_p90 != null ? `p90 ${d.stats.detect_to_order_ms_p90} · ` : ''}seen → order${d.speed?.rpc_ms != null ? ` · RPC ${d.speed.rpc_ms} ms` : ''}`} />
         <div className="bg-[var(--color-bg)]/80 p-3">
           <div className="eyebrow">Watcher</div>
           <div className="mt-1 flex items-center gap-1.5 text-[12px]"><Light on={d.watch.chain.connected} />chain · {d.watch.chain.wallets_watched} wallets

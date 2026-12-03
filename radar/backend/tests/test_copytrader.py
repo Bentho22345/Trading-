@@ -317,6 +317,53 @@ def test_many_tiny_sells_are_each_mirrored_exactly_never_as_a_full_exit(tmp_path
     asyncio.run(run())
 
 
+def test_where_the_money_went_and_their_round_trips(tmp_path):
+    async def run():
+        ct, db = await make(tmp_path)
+        await ct.set_mode("demo")
+        buy = leader_trade("buy", 1.0, 32.0, "W1", bal=10.0)
+        await ct.on_leader_trade(buy)
+        p = next(iter(ct.open.values()))
+        await ct.on_leader_trade(dict(leader_trade("sell", 1.2, 34.0, "W2"), tokens=buy["tokens"]))
+        assert p["status"] == "closed"
+        a = p["meta"]["attr"]
+        assert a["entry_gap_pct"] > 0 and a["entry_cost"] > 0              # we paid more than they did (their buy moved the curve)
+        assert a["fees"] > 0 and "their_result" in a and "exit_cost" in a
+        assert abs(a["pnl"] - (a["their_result"] - a["entry_cost"] - a["exit_cost"] - a["fees"] + a["other"])) < 1e-9
+        ls = ct.brain.leader_stats(W)
+        assert ls["n"] == 1 and ls["median_mult"] > 0                        # their own round trip booked
+        await db.close()
+    asyncio.run(run())
+
+
+def test_opt_in_filters_fast_flippers_crowds_and_early_exit(tmp_path):
+    async def run():
+        ct, db = await make(tmp_path)
+        await ct.set_mode("demo")
+        for _ in range(5):
+            ct.brain.leader_round_trip(W, 4.0, 1.5, 0.1, 1.0)               # flips in 4 s, makes +50% each time
+        await ct.save({"min_leader_hold_s": 30})
+        await ct.on_leader_trade(leader_trade("buy", 1.0, 32.0, "G1", bal=10.0))
+        assert not ct.open and "flips in 4s" in ct.feed[0]["action"]
+        await ct.save({"min_leader_hold_s": 0, "max_crowd": 3})
+
+        async def rpc(method, params):
+            return [{"signature": f"x{i}", "slot": 100} for i in range(6)] + [{"signature": "G2", "slot": 100}]
+        ct._rpc = rpc
+        await ct.on_leader_trade(dict(leader_trade("buy", 1.0, 32.0, "G2", bal=10.0), slot=100))
+        assert not ct.open and "6 other buys" in ct.feed[0]["action"]
+        await ct.save({"max_crowd": 0, "bankroll_sol": 2.0, "exits": {"early_exit_pct": 50}})
+        await ct.on_leader_trade(leader_trade("buy", 1.0, 32.0, "G3", bal=10.0))
+        p = next(iter(ct.open.values()))
+        up = {"mint": M, "mcap_sol": 33.0 ** 2 * 1e9 / curve.K * 1.4, "vsol": None, "src": "chain", "ts": time.time() + 1}
+        await ct.prices.update(up)
+        await ct.manage()
+        await asyncio.sleep(0.05)
+        assert p["status"] == "closed" and p["exit_reason"].startswith("take profit +25%")   # half of their usual +50%
+        await db.close()
+    asyncio.run(run())
+
+
 def test_wallets_and_settings_round_trip(tmp_path):
     async def run():
         ct, db = await make(tmp_path)

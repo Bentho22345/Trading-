@@ -9,13 +9,20 @@ type WalletBrain = {
   wallet: string; label: string | null; copies: number; win_pct: number | null; avg_pct: number | null; pnl_sol: number;
   best_play: string; best_play_label: string; plays: Play[]; chase: { upto_pct: number; n: number; avg_pct: number }[]; last: number[];
 };
+type Leader = { n: number; median_hold_s?: number; median_mult?: number; win_pct?: number; pnl_sol?: number; fast_flips_pct?: number };
+type Money = { wallet: string; copies: number; pnl?: number; fees?: number; entry_cost?: number; exit_cost?: number; their_result?: number; other?: number;
+  compared?: number; median_entry_gap_pct?: number | null; median_delay_ms?: number | null; leader: Leader };
 type BrainData = { wallets: WalletBrain[]; log: { ts: number; wallet: string | null; kind: string; text: string }[]; plays: Record<string, string>;
   settings: { size_mode: string; bankroll_sol: number; mirror: boolean }; balances: Record<string, number> };
 
 export default function BrainsPage() {
   const now = useNow(5000);
   const [d, setD] = useState<BrainData | null>(null);
-  const load = useCallback(() => api<BrainData>('/api/copy/brain').then(setD).catch(() => {}), []);
+  const [an, setAn] = useState<Record<string, Money>>({});
+  const load = useCallback(() => {
+    api<BrainData>('/api/copy/brain').then(setD).catch(() => {});
+    api<{ wallets: Money[] }>('/api/copy/analysis').then((r) => setAn(Object.fromEntries(r.wallets.map((w) => [w.wallet, w])))).catch(() => {});
+  }, []);
   useEffect(() => { load(); const t = setInterval(load, 8000); return () => clearInterval(t); }, [load]);
   if (!d) return <div className="mx-auto max-w-7xl pt-6"><div className="skeleton h-40" /></div>;
   return (
@@ -54,6 +61,8 @@ export default function BrainsPage() {
                 <div className="text-white/45">{w.copies} copies · {w.win_pct ?? '—'}% won · {w.avg_pct != null ? `${w.avg_pct > 0 ? '+' : ''}${w.avg_pct}%` : '—'} avg</div>
               </div>
             </div>
+            <TheirTrading l={an[w.wallet]?.leader} />
+            <MoneyFlow m={an[w.wallet]} />
             <div className="mt-3 rounded-xl bg-white/[0.03] p-2.5">
               <div className="eyebrow mb-1">What-if exits (info only — copies always follow their sells)</div>
               <table className="num w-full text-[11.5px]"><tbody>
@@ -92,6 +101,48 @@ export default function BrainsPage() {
           {!d.log.length && <li className="px-4 py-6 text-center text-white/40">Nothing yet — every closed copy shows up here with its result.</li>}
         </ul>
       </section>
+    </div>
+  );
+}
+
+const fmtS = (s: number) => (s < 90 ? `${Math.round(s)}s` : s < 5400 ? `${Math.round(s / 60)}m` : `${(s / 3600).toFixed(1)}h`);
+const so = (v: number) => `${v >= 0 ? '+' : '−'}◎${Math.abs(v).toFixed(3)}`;
+
+function TheirTrading({ l }: { l?: Leader }) {
+  if (!l || !l.n) return <p className="mt-3 text-[11.5px] text-white/40">Their own round trips show here once they close a few trades.</p>;
+  return (
+    <div className="num mt-3 grid grid-cols-4 gap-2 rounded-xl bg-white/[0.03] p-2.5 text-[11.5px]">
+      <div><div className="eyebrow">their trades</div>{l.n}</div>
+      <div><div className="eyebrow">they win</div>{l.win_pct}%</div>
+      <div><div className="eyebrow">usual hold</div>{fmtS(l.median_hold_s ?? 0)}{(l.fast_flips_pct ?? 0) >= 50 && <span className="text-warn"> ⚡</span>}</div>
+      <div><div className="eyebrow">usual result</div>{l.median_mult != null ? `${((l.median_mult - 1) * 100).toFixed(0)}%` : '—'}</div>
+    </div>
+  );
+}
+
+function MoneyFlow({ m }: { m?: Money }) {
+  if (!m || !m.copies || m.entry_cost == null) return null;
+  const rows: [string, number, string][] = [
+    ['what they made on these trades (your size)', m.their_result ?? 0, 'at their entry and exit prices'],
+    ['paid more than them on the way in', -(m.entry_cost ?? 0), m.median_entry_gap_pct != null ? `usually ${m.median_entry_gap_pct > 0 ? '+' : ''}${m.median_entry_gap_pct}% over their price` : ''],
+    ['got less than them on the way out', -(m.exit_cost ?? 0), 'selling after them, into their sell'],
+    ['fees', -(m.fees ?? 0), 'DEX fee + priority fee'],
+  ];
+  if (Math.abs(m.other ?? 0) > 1e-6) rows.push(['other (your own exits, rounding)', m.other ?? 0, '']);
+  const max = Math.max(...rows.map((r) => Math.abs(r[1])), 1e-9);
+  return (
+    <div className="mt-3 rounded-xl bg-white/[0.03] p-2.5">
+      <div className="eyebrow mb-1.5">Where the money went · {m.copies} copies{m.median_delay_ms != null ? ` · ${m.median_delay_ms} ms behind them` : ''}</div>
+      <ul className="space-y-1 text-[11.5px]">
+        {rows.map(([name, v, why]) => (
+          <li key={name}>
+            <div className="flex gap-2"><span className="text-white/70">{name}</span><span className={`num ml-auto ${v >= 0 ? 'text-up' : 'text-down'}`}>{so(v)}</span></div>
+            <div className="mt-0.5 h-1.5 rounded bg-white/[0.05]"><div className={`h-full rounded ${v >= 0 ? 'bg-up/70' : 'bg-down/70'}`} style={{ width: `${(Math.abs(v) / max) * 100}%` }} /></div>
+            {why && <div className="text-[10.5px] text-white/35">{why}</div>}
+          </li>
+        ))}
+        <li className="flex border-t border-white/10 pt-1 font-bold"><span>your result</span><span className={`num ml-auto ${(m.pnl ?? 0) >= 0 ? 'text-up' : 'text-down'}`}>{so(m.pnl ?? 0)}</span></li>
+      </ul>
     </div>
   );
 }

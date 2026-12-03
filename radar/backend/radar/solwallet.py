@@ -31,6 +31,13 @@ exec_h = register(Health("trade_exec", "rest", "Autopilot trade execution (PumpP
 exec_h.stale_after = 86400
 WSOL = "So11111111111111111111111111111111111111112"
 LAMPORTS = 1_000_000_000
+JITO_URL = os.environ.get("JITO_BLOCK_ENGINE_URL", "https://mainnet.block-engine.jito.wtf/api/v1/bundles")
+JITO_TIP_ACCOUNTS = [                                    # Jito's published tip accounts (refreshed from getTipAccounts when reachable)
+    "96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5", "HFqU5x63VTqvQss8hp11i4wVV8bD44PvwucfZ2bU7gRe",
+    "Cw8CFyM9FkoMi7K7Crf6HNQqf4uEMzpKw6QNghXLvLkY", "ADaUMid9yfUytqMBgopwjb2DTLSokTSzL1zt6iGPaS49",
+    "DfXygSm4jCyNCybVYYK6DwvWqjKee8pbDmJGcLWNDXjh", "ADuUkR4vqLUMWXxW9gh6D6L8pMSawimctcNZ5pGwDcEt",
+    "DttWaMuVvTiduZRnguLF7jNxTgiMBZ1hyAumKUiL2KRL", "3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT",
+]
 
 
 class TradeError(RuntimeError):
@@ -101,6 +108,9 @@ class TradingWallet:
         self.lightning_key: str | None = None                # PumpPortal API key: Lightning trades from its linked wallet
         self.lightning_pub: str | None = None                # that linked wallet's address (optional: shows its balance)
         self.lightning_sol: tuple[float, float] = (0.0, 0.0)
+        self.jito_tip: float = 0.0                           # SOL; > 0 = also send every swap to Jito as a bundle with this tip
+        self.tip_accounts: list[str] = list(JITO_TIP_ACCOUNTS)
+        self.jito_stats = {"bundles": 0, "bundle_errors": 0, "last_error": None}
 
     async def info(self) -> dict[str, Any] | None:
         return await self.cfg.kv_get("autopilot:wallet")
@@ -253,8 +263,8 @@ class TradingWallet:
         except (TradeError, httpx.HTTPError) as e:
             log.info("pumpportal buy failed (%s), trying Jupiter", e)
             raw, route = await self._jupiter(WSOL, mint, int(sol * LAMPORTS), slippage_pct, prio_sol), "jupiter"
-        sig = await self.chain.send(await self.sign(raw))
-        self.sol_cached = (ts, bal - sol - prio_sol)
+        sig = await self.send_fast(await self.sign(raw))
+        self.sol_cached = (ts, bal - sol - prio_sol - self.jito_tip)
         return {"sig": sig, "route": route}
 
     async def fast_sell(self, mint: str, tokens: float, all_: bool, slippage_pct: float, prio_sol: float, decimals: int = 6) -> dict[str, Any]:
@@ -266,8 +276,61 @@ class TradingWallet:
             pub = await self.pubkey()
             qty = await self.chain.token_balance(pub, mint) if all_ else tokens
             raw, route = await self._jupiter(mint, WSOL, int(qty * 10 ** decimals), slippage_pct, prio_sol), "jupiter"
-        sig = await self.chain.send(await self.sign(raw))
+        sig = await self.send_fast(await self.sign(raw))
         return {"sig": sig, "route": route}
+
+    async def send_fast(self, signed: bytes) -> str:
+        """Send a signed swap every fast way at once: your RPC, and (with a Jito tip set) a Jito bundle [swap, tip] that the
+        block engine forwards to the leader. Whichever lands first wins; if the plain send lands first the bundle simply
+        fails and its tip is never paid. Returns as soon as one path accepted it."""
+        from solders.transaction import VersionedTransaction
+        sig = str(VersionedTransaction.from_bytes(signed).signatures[0])
+        paths = [asyncio.ensure_future(self.chain.send(signed))]
+        if self.jito_tip > 0:
+            paths.append(asyncio.ensure_future(self._jito_bundle(signed)))
+        errors: list[BaseException] = []
+        pending = set(paths)
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for d in done:
+                if d.exception() is None:
+                    return sig                                   # the other path keeps going on its own
+                errors.append(d.exception())                    # type: ignore[arg-type]
+        raise TradeError(f"send failed: {errors[0]}")
+
+    async def _jito_bundle(self, signed: bytes) -> str:
+        from solders.hash import Hash  # noqa: F401 - type of recent_blockhash
+        from solders.message import MessageV0
+        from solders.pubkey import Pubkey
+        from solders.system_program import TransferParams, transfer
+        from solders.transaction import VersionedTransaction
+        kp = await self._kp()
+        swap = VersionedTransaction.from_bytes(signed)
+        tip_to = Pubkey.from_string(self.tip_accounts[int(time.time() * 1000) % len(self.tip_accounts)])
+        ix = transfer(TransferParams(from_pubkey=kp.pubkey(), to_pubkey=tip_to, lamports=int(self.jito_tip * LAMPORTS)))
+        tip = VersionedTransaction(MessageV0.try_compile(kp.pubkey(), [ix], [], swap.message.recent_blockhash), [kp])
+        body = {"jsonrpc": "2.0", "id": 1, "method": "sendBundle",
+                "params": [[base64.b64encode(signed).decode(), base64.b64encode(bytes(tip)).decode()], {"encoding": "base64"}]}
+        try:
+            r = await self.client.post(JITO_URL, json=body, timeout=5)
+            j = r.json()
+            if r.status_code != 200 or j.get("error"):
+                raise TradeError(f"jito {r.status_code}: {str(j.get('error') or r.text)[:160]}")
+        except Exception as e:
+            self.jito_stats["bundle_errors"] += 1
+            self.jito_stats["last_error"] = str(e)[:200]
+            raise
+        self.jito_stats["bundles"] += 1
+        return j.get("result") or ""
+
+    async def refresh_tip_accounts(self) -> None:
+        try:
+            r = await self.client.post(JITO_URL, json={"jsonrpc": "2.0", "id": 1, "method": "getTipAccounts", "params": []}, timeout=5)
+            got = r.json().get("result")
+            if isinstance(got, list) and got:
+                self.tip_accounts = [str(a) for a in got]
+        except Exception:  # noqa: BLE001
+            pass
 
     async def settle(self, sig: str, payer: bool = False) -> dict[str, Any]:
         """Wait for the transaction, then read exactly what it did to the wallet that signed it (token and SOL deltas).
@@ -299,7 +362,8 @@ class TradingWallet:
         url = os.environ.get("PUMPPORTAL_LIGHTNING_URL", "https://pumpportal.fun/api/trade")
         r = await self.client.post(url, params={"api-key": self.lightning_key},
                                    json={"action": action, "mint": mint, "amount": amount, "denominatedInSol": "true" if in_sol else "false",
-                                         "slippage": slippage_pct, "priorityFee": prio_sol, "pool": "auto"})
+                                         "slippage": slippage_pct, "priorityFee": prio_sol, "pool": "auto", "skipPreflight": "true",
+                                         **({"jitoOnly": "true"} if self.jito_tip > 0 else {})})
         try:
             j = r.json()
         except ValueError:

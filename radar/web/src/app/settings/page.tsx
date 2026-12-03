@@ -5,11 +5,15 @@ import { api } from '@/lib/api';
 type Cfg = {
   mode: string; size_sol: number; size_mode: 'match' | 'fixed' | 'ratio'; bankroll_sol: number; ratio: number; max_buy_sol: number; max_buy_sol_hard: number;
   min_leader_sol: number; max_chase_pct: number; max_open: number; max_per_wallet: number; copy_adds: boolean; daily_loss_limit_sol: number;
-  exits: { mirror: boolean; stop_loss_pct: number; take_profit_pct: number; trailing_pct: number; max_hold_min: number };
-  exec: { slippage_pct: number; priority_fee_sol: number; route: 'auto' | 'lightning' | 'local' };
+  min_leader_hold_s: number; max_crowd: number;
+  exits: { mirror: boolean; stop_loss_pct: number; take_profit_pct: number; trailing_pct: number; max_hold_min: number; early_exit_pct: number };
+  exec: { slippage_pct: number; priority_fee_sol: number; route: 'auto' | 'lightning' | 'local'; jito: boolean; jito_tip_sol: number };
 };
 type Overview = { settings: Cfg; demo_balance: number; trading_wallet: { pubkey: string | null; sol: number | null; payout: string | null }; password_set: boolean;
-  route: 'lightning' | 'local'; lightning: { key: boolean; pubkey: string | null; sol: number | null } };
+  route: 'lightning' | 'local'; lightning: { key: boolean; pubkey: string | null; sol: number | null };
+  speed: { rpc_ms: number | null; chain_lag_ms: number | null; custom_rpc: boolean; helius: boolean; tx_stream: boolean; tx_stream_url: boolean;
+    pumpportal_stream: boolean; route: string; jito: boolean; priority_fee_sol: number; region: string | null };
+  jito: { bundles: number; bundle_errors: number; last_error: string | null } | null };
 
 export default function SettingsPage() {
   const [o, setO] = useState<Overview | null>(null);
@@ -49,6 +53,10 @@ export default function SettingsPage() {
 
       <Card title="Which trades">
         <p className="text-[11.5px] text-white/50">Default: copy every trade exactly. These only exist if you want to filter.</p>
+        <Num label="Skip fast flippers (s, 0 = off)" v={c.min_leader_hold_s} on={(v) => set({ min_leader_hold_s: v })}
+          hint="skip wallets that usually sell within this many seconds — you can't win those from behind (needs 5 of their round trips)" />
+        <Num label="Skip crowded buys (0 = off)" v={c.max_crowd} on={(v) => set({ max_crowd: v })}
+          hint="skip when more than this many other buys hit the coin in their slot — other copiers got there first" />
         <Num label="Ignore their buys under (◎, 0 = copy all)" v={c.min_leader_sol} on={(v) => set({ min_leader_sol: v })} step={0.01} />
         <Num label="Don't chase past (%, 0 = never skip)" v={c.max_chase_pct} on={(v) => set({ max_chase_pct: v })} hint="skip when the price already ran this far past their fill" />
         <Num label="Max open copies" v={c.max_open} on={(v) => set({ max_open: v })} />
@@ -60,6 +68,8 @@ export default function SettingsPage() {
         <Toggle label="Mirror their sells (they sell half their bag → you sell half yours, at once)" on={c.exits.mirror} set={(v) => setEx({ mirror: v })} />
         <p className="text-[11.5px] text-white/50">The rest are off by default — an exact copy exits only when they do.</p>
         <Num label="Stop loss (%, 0 = off)" v={c.exits.stop_loss_pct} on={(v) => setEx({ stop_loss_pct: v })} />
+        <Num label="Early exit (% of their usual gain, 0 = off)" v={c.exits.early_exit_pct} on={(v) => setEx({ early_exit_pct: v })}
+          hint="e.g. 70: they usually make +50% → you take profit at +35%, before their sell hits the price" />
         <Num label="Take profit (%, 0 = off)" v={c.exits.take_profit_pct} on={(v) => setEx({ take_profit_pct: v })} />
         <Num label="Trailing stop (%, 0 = off)" v={c.exits.trailing_pct} on={(v) => setEx({ trailing_pct: v })} hint="arms at +20%" />
         <Num label="Max hold (min, 0 = off)" v={c.exits.max_hold_min} on={(v) => setEx({ max_hold_min: v })} />
@@ -80,7 +90,13 @@ export default function SettingsPage() {
         </p>
         <Num label="Slippage (%)" v={c.exec.slippage_pct} on={(v) => setX({ slippage_pct: v })} hint="memecoins move fast: too tight and copies fail" />
         <Num label="Priority fee (◎)" v={c.exec.priority_fee_sol} on={(v) => setX({ priority_fee_sol: v })} step={0.0001} hint="higher lands faster; 0.001 is a good start" />
+        <Toggle label="Also land through Jito (trading wallet: RPC + a Jito bundle at once · Lightning: Jito only)" on={c.exec.jito} set={(v) => setX({ jito: v })} />
+        {c.exec.jito && <Num label="Jito tip (◎)" v={c.exec.jito_tip_sol} on={(v) => setX({ jito_tip_sol: v })} step={0.0001}
+          hint="paid only when the bundle is what lands; 0.0002–0.001 is typical" />}
+        {o.jito && (o.jito.bundles > 0 || o.jito.bundle_errors > 0) && <p className="num text-[11px] text-white/45">Jito: {o.jito.bundles} bundles sent · {o.jito.bundle_errors} refused{o.jito.last_error ? ` · last: ${o.jito.last_error}` : ''}</p>}
       </Card>
+
+      <Speed s={o.speed} />
 
       <Card title="Demo money">
         <div className="flex items-center gap-3 text-[13px]">
@@ -130,6 +146,28 @@ function TradingWallet({ o, reload }: { o: Overview; reload: () => void }) {
         </div>
       )}
       {out && <p className="mt-2 break-all text-[12px] text-white/70">{out}</p>}
+    </Card>
+  );
+}
+
+function Speed({ s }: { s: Overview['speed'] }) {
+  const items: [boolean, string, string][] = [
+    [s.custom_rpc || s.helius, 'Paid RPC / Helius', s.custom_rpc ? 'your own node is used first' : s.helius ? 'Helius is used' : 'public node — slow and drops notifications. Connectors → Custom RPC or Helius'],
+    [s.tx_stream, 'Full-transaction stream', s.tx_stream ? 'on — every wallet trade arrives complete, no lookup' : s.tx_stream_url ? 'your plan refused transactionSubscribe' : 'add a Geyser / Enhanced WebSocket URL (Connectors → Custom RPC) or a Helius plan that has it'],
+    [s.pumpportal_stream, 'PumpPortal live trades', s.pumpportal_stream ? 'on — fastest pump.fun signal' : 'needs a PumpPortal key whose linked wallet holds ≥ 0.02 SOL'],
+    [s.route === 'lightning', 'Lightning route', s.route === 'lightning' ? 'on' : 'add a PumpPortal key for one-call sends'],
+    [s.jito, 'Jito landing', s.jito ? 'on' : 'turn on above to land in the next block more often'],
+    [s.priority_fee_sol >= 0.001, 'Priority fee ≥ ◎0.001', `now ◎${s.priority_fee_sol}`],
+    [s.rpc_ms != null && s.rpc_ms < 60, 'Server close to the RPC', s.rpc_ms != null ? `${s.rpc_ms} ms round trip to your RPC${s.rpc_ms >= 60 ? ' — host in Frankfurt / Amsterdam / New York, or pick an RPC in your server\'s region' : ''}` : 'measuring…'],
+  ];
+  return (
+    <Card title="Speed checklist">
+      {s.chain_lag_ms != null && <p className="num text-[12px] text-white/60">Wallet notifications arrive ~{s.chain_lag_ms} ms behind the chain.</p>}
+      <ul className="space-y-1.5 text-[12.5px]">
+        {items.map(([ok, name, why]) => (
+          <li key={name} className="flex gap-2"><span className={ok ? 'text-up' : 'text-warn'}>{ok ? '✓' : '○'}</span><b className="w-56 shrink-0 font-semibold">{name}</b><span className="text-white/50">{why}</span></li>
+        ))}
+      </ul>
     </Card>
   );
 }

@@ -29,7 +29,8 @@ MIN_N = 8
 
 def _new() -> dict[str, Any]:
     return {"n": 0, "wins": 0, "sum": 0.0, "sumsq": 0.0, "pnl_sol": 0.0, "plays": {k: [0, 0.0] for k in PLAYS},
-            "slip": [[0, 0.0] for _ in range(len(SLIP_BUCKETS) + 1)], "last": []}
+            "slip": [[0, 0.0] for _ in range(len(SLIP_BUCKETS) + 1)], "last": [],
+            "rt": []}                                    # the wallet's own round trips: [hold_s, multiple, pnl_sol, sol_in]
 
 
 class CopyBrain:
@@ -122,6 +123,21 @@ class CopyBrain:
         st["last"] = (st["last"] + [round(net, 4)])[-20:]
         return None
 
+    # ---------------- the wallet's own trading ----------------
+    def leader_round_trip(self, wallet: str, hold_s: float, mult: float, pnl_sol: float, sol_in: float) -> None:
+        st = self.get(wallet)
+        st["rt"] = (st["rt"] + [[round(hold_s, 1), round(mult, 4), round(pnl_sol, 4), round(sol_in, 4)]])[-80:]
+
+    def leader_stats(self, wallet: str) -> dict[str, Any]:
+        rt = self.get(wallet)["rt"]
+        if not rt:
+            return {"n": 0}
+        holds = sorted(r[0] for r in rt)
+        mults = sorted(r[1] for r in rt)
+        return {"n": len(rt), "median_hold_s": holds[len(holds) // 2], "median_mult": mults[len(mults) // 2],
+                "win_pct": round(sum(1 for r in rt if r[1] > 1) / len(rt) * 100), "pnl_sol": round(sum(r[2] for r in rt), 4),
+                "fast_flips_pct": round(sum(1 for h in holds if h < 30) / len(rt) * 100)}
+
     def snapshot(self, labels: dict[str, str] | None = None) -> list[dict[str, Any]]:
         out = []
         for wallet, st in self.w.items():
@@ -133,6 +149,6 @@ class CopyBrain:
                                          for k, v in st["plays"].items()), key=lambda r: -r["avg_pct"]),
                         "chase": [{"upto_pct": round((SLIP_BUCKETS[i] if i < len(SLIP_BUCKETS) else 9) * 100), "n": b[0], "avg_pct": round(b[1] * 100, 2)}
                                   for i, b in enumerate(st["slip"]) if b[0]],
-                        "last": st["last"][-10:]})
+                        "last": st["last"][-10:], "leader": self.leader_stats(wallet)})
         out.sort(key=lambda r: -(r["pnl_sol"] or 0))
         return out

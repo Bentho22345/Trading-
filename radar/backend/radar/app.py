@@ -100,6 +100,7 @@ async def lifespan(app: FastAPI):
             ep.helius_key = vals.get("api_key") or None
         elif cid == "rpc":
             ep.custom_http, ep.custom_ws = vals.get("http_url") or None, vals.get("ws_url") or None
+            ep.custom_tx_ws = vals.get("tx_ws_url") or None
     S.connectors.listeners.append(on_change)
     for cid in ("helius", "rpc", "pumpportal"):
         await on_change(cid, await S.connectors.values(cid))

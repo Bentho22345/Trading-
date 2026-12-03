@@ -30,8 +30,10 @@ def test_lightning_request_and_errors():
         body = json.loads(req.content)
         assert req.url.path == "/api/trade" and req.url.params["api-key"] == "K" * 40
         assert body == {"action": "buy", "mint": "M", "amount": 0.25, "denominatedInSol": "true", "slippage": 25,
-                        "priorityFee": 0.001, "pool": "auto"}
+                        "priorityFee": 0.001, "pool": "auto", "skipPreflight": "true"}
+        w.jito_tip = 0.0002
         await w.lightning_sell("M", 123.0, True, 25, 0.001)
+        assert json.loads(seen[-1].content)["jitoOnly"] == "true"                  # Jito on: Lightning lands through Jito only
         assert json.loads(seen[-1].content)["amount"] == "100%" and json.loads(seen[-1].content)["action"] == "sell"
         with pytest.raises(TradeError, match="Insufficient funds"):
             await w.lightning_buy("BAD", 0.25, 25, 0.001)

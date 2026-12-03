@@ -44,6 +44,51 @@ async def brain() -> dict[str, Any]:
             "balances": {a: round(v[1], 3) for a, v in ct.leader_sol.items()}}
 
 
+@router.get("/analysis")
+async def analysis(limit: int = 500) -> dict[str, Any]:
+    """Where the money went, per wallet: what they made on the trades you copied vs what you made, split into paying more
+    on the way in, getting less on the way out, and fees — plus the wallet's own round trips (hold time, win rate)."""
+    import json
+    from .copytrader import attribution
+    ct = S.copy
+    rows = await S.db.all("SELECT * FROM copy_positions WHERE status='closed' ORDER BY closed DESC LIMIT ?", (min(2000, limit),))
+    per: dict[str, dict[str, Any]] = {}
+    recent = []
+    for r in rows:
+        r["meta"] = json.loads(r.pop("meta_json", None) or "{}")
+        a = r["meta"].get("attr") or attribution(r)
+        w = per.setdefault(r["wallet"], {"wallet": r["wallet"], "label": ct.label(r["wallet"]), "copies": 0, "pnl": 0.0, "fees": 0.0,
+                                          "entry_cost": 0.0, "exit_cost": 0.0, "their_result": 0.0, "other": 0.0, "entry_gaps": [],
+                                          "delays": [], "compared": 0})
+        w["copies"] += 1
+        w["pnl"] += a.get("pnl", 0)
+        w["fees"] += a.get("fees", 0)
+        w["entry_cost"] += a.get("entry_cost", 0) or 0
+        if a.get("entry_gap_pct") is not None:
+            w["entry_gaps"].append(a["entry_gap_pct"])
+        if r["meta"].get("delay_ms") is not None:
+            w["delays"].append(r["meta"]["delay_ms"])
+        if "their_result" in a:
+            w["compared"] += 1
+            w["exit_cost"] += a["exit_cost"]
+            w["their_result"] += a["their_result"]
+            w["other"] += a["other"]
+        if len(recent) < 40:
+            recent.append({"id": r["id"], "label": ct.label(r["wallet"]), "mint": r["mint"], "symbol": r.get("symbol"), "closed": r["closed"],
+                           "sol_in": r["sol_in"], "exit_reason": r.get("exit_reason"), **a})
+    out = []
+    for w in per.values():
+        g, dl = sorted(w.pop("entry_gaps")), sorted(w.pop("delays"))
+        out.append({**{k: (round(v, 5) if isinstance(v, float) else v) for k, v in w.items()},
+                    "median_entry_gap_pct": g[len(g) // 2] if g else None, "median_delay_ms": dl[len(dl) // 2] if dl else None,
+                    "leader": ct.brain.leader_stats(w["wallet"])})
+    for a in ct.wallets:
+        if a not in per:
+            out.append({"wallet": a, "label": ct.label(a), "copies": 0, "leader": ct.brain.leader_stats(a)})
+    out.sort(key=lambda r: -(r.get("copies") or 0))
+    return {"wallets": out, "recent": recent}
+
+
 @router.post("/brain/reset")
 async def brain_reset() -> dict[str, Any]:
     from .copybrain import CopyBrain

@@ -95,7 +95,7 @@ def test_wallet_notifications_become_copy_signals_and_lookups():
         await cw.on_message(note(logs_with(trade_event(user=pk(9), sol=2.0), trade_event(user=pk(5))), "SIG1"))
         assert len(trades) == 1 and trades[0]["side"] == "buy" and trades[0]["sol"] == 2.0 and trades[0]["source"] == "chain"
         assert len(prices) == 2                                              # both trades priced the coin
-        cw._lookup = lambda w, s, t0: looked.append((w, s)) or asyncio.sleep(0)
+        cw._lookup = lambda w, s, t0, slot=None: looked.append((w, s)) or asyncio.sleep(0)
         await cw.on_message(note(["Program log: Instruction: Route"], "SIG2"))   # a Jupiter swap: needs the transaction
         await asyncio.sleep(0)
         assert looked == [(leader, "SIG2")]

@@ -44,6 +44,7 @@ class Endpoints:
         self.helius_key: str | None = None
         self.custom_http: str | None = None
         self.custom_ws: str | None = None
+        self.custom_tx_ws: str | None = None                # a Geyser-backed websocket with transactionSubscribe (Triton, QuickNode…)
 
     @property
     def ws(self) -> str:
@@ -270,11 +271,11 @@ class ChainWatcher:
             await self.on_trade({"wallet": addr, "sig": sig if not k else f"{sig}:{k}", "mint": t["mint"], "side": t["txType"],
                                  "sol": t["solAmount"], "tokens": t["tokenAmount"], "mcap_sol": t["marketCapSol"],
                                  "vsol": t["vSolInBondingCurve"], "price_sol": (t["marketCapSol"] or 0) / 1e9 or None,
-                                 "source": "chain", "detected": now, "pool": "pump"})
+                                 "source": "chain", "detected": now, "pool": "pump", "slot": slot})
         if not mine and sig:
-            asyncio.get_running_loop().create_task(self._lookup(addr, sig, now))
+            asyncio.get_running_loop().create_task(self._lookup(addr, sig, now, slot))
 
-    async def _lookup(self, wallet: str, sig: str, t0: float) -> None:
+    async def _lookup(self, wallet: str, sig: str, t0: float, slot: int | None = None) -> None:
         """Not a pump.fun curve trade: read the transaction to see what the wallet swapped (any DEX)."""
         self.stats["tx_lookups"] += 1
         tx = None
@@ -298,7 +299,7 @@ class ChainWatcher:
         await self.on_trade({"wallet": wallet, "sig": sig, "mint": p["mint"], "side": p["side"], "sol": p["sol"], "tokens": p["tokens"],
                              "price_sol": p["price_sol"], "mcap_sol": (p["price_sol"] or 0) * 1e9 or None, "vsol": None,
                              "source": "chain-tx", "detected": t0, "pool": "dex", "wallet_sol_before": p["wallet_sol_before"],
-                             "tokens_before": p["tokens_before"], "tokens_after": p["tokens_after"]})
+                             "tokens_before": p["tokens_before"], "tokens_after": p["tokens_after"], "slot": slot or tx.get("slot")})
 
     def snapshot(self) -> dict[str, Any]:
         return {"connected": self.ws is not None, "endpoint": self.ep.safe(self.url_now or self.ep.ws),
@@ -400,6 +401,8 @@ class HeliusTxWatcher:
     def url(self) -> str | None:
         if os.environ.get("HELIUS_ENHANCED_WS"):
             return os.environ["HELIUS_ENHANCED_WS"]
+        if self.ep.custom_tx_ws:
+            return self.ep.custom_tx_ws
         return f"wss://atlas-mainnet.helius-rpc.com/?api-key={self.ep.helius_key}" if self.ep.helius_key else None
 
     async def sync(self, wallets: set[str]) -> None:
@@ -470,7 +473,7 @@ class HeliusTxWatcher:
             await self.on_trade({"wallet": w, "sig": sig, "mint": p["mint"], "side": p["side"], "sol": p["sol"], "tokens": p["tokens"],
                                  "price_sol": p["price_sol"], "mcap_sol": (p["price_sol"] or 0) * 1e9 or None, "vsol": None,
                                  "source": "helius-tx", "detected": now, "pool": "dex", "wallet_sol_before": p["wallet_sol_before"],
-                                 "tokens_before": p["tokens_before"], "tokens_after": p["tokens_after"]})
+                                 "tokens_before": p["tokens_before"], "tokens_after": p["tokens_after"], "slot": res.get("slot")})
 
     def snapshot(self) -> dict[str, Any]:
         return {"connected": self.ws is not None, "available": self.available, **self.stats}
