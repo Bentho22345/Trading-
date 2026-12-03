@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Measure TCP connect RTT from this machine to every endpoint in mirror.toml.
+
+Run it on each candidate VPS (New York/Newark first, then Frankfurt and
+Amsterdam) and pick the region with the lowest RTT to your stream source and
+your senders. Only TCP handshakes are made: no API keys are sent and no data
+is exchanged. Usage:
+
+  scripts/region_probe [config/mirror.toml] [--n 20] [--host extra.host:443 ...]
+"""
+import socket, statistics, sys, time, tomllib
+from urllib.parse import urlparse
+
+def endpoints(cfg, path=""):
+    if isinstance(cfg, dict):
+        for k, v in cfg.items():
+            yield from endpoints(v, f"{path}.{k}" if path else k)
+    elif isinstance(cfg, list):
+        for i, v in enumerate(cfg):
+            yield from endpoints(v, f"{path}[{i}]")
+    elif isinstance(cfg, str) and cfg.startswith(("http://", "https://", "ws://", "wss://")):
+        u = urlparse(cfg)
+        port = u.port or (443 if u.scheme in ("https", "wss") else 80)
+        yield path, u.hostname, port
+
+def probe(host, port, n):
+    rtts, err = [], None
+    for _ in range(n):
+        t = time.perf_counter()
+        try:
+            with socket.create_connection((host, port), timeout=3):
+                rtts.append((time.perf_counter() - t) * 1000)
+        except OSError as e:
+            err = e.__class__.__name__
+        time.sleep(0.05)
+    return rtts, err
+
+def main(argv):
+    path, n, extra = "config/mirror.toml", 20, []
+    it = iter(argv)
+    for a in it:
+        if a == "--n":
+            n = int(next(it))
+        elif a == "--host":
+            h, _, p = next(it).rpartition(":")
+            extra.append(("extra", h, int(p)))
+        else:
+            path = a
+    with open(path, "rb") as f:
+        cfg = tomllib.load(f)
+    seen, rows = set(), []
+    for key, host, port in list(endpoints(cfg)) + extra:
+        if not host or (host, port) in seen:
+            continue
+        seen.add((host, port))
+        rtts, err = probe(host, port, n)
+        if rtts:
+            rtts.sort()
+            rows.append((statistics.median(rtts), f"{host}:{port}", key, f"median {statistics.median(rtts):6.1f} ms  p90 {rtts[int(len(rtts)*0.9)-1]:6.1f} ms  min {rtts[0]:6.1f} ms  ({len(rtts)}/{n} ok)"))
+        else:
+            rows.append((1e9, f"{host}:{port}", key, f"unreachable ({err})"))
+    print(f"TCP connect RTT from {socket.gethostname()} ({n} samples each)\n")
+    for _, hp, key, s in sorted(rows):
+        print(f"{hp:55s} {s}   [{key}]")
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
