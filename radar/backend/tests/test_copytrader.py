@@ -109,7 +109,7 @@ def test_demo_copy_matches_their_share_and_mirrors_every_sell_by_fraction(tmp_pa
         half = dict(leader_trade("sell", 0.5, 32.99, "S2"), tokens=buy["tokens"] / 2)
         await ct.on_leader_trade(half)
         assert p["status"] == "open" and abs(p["tokens_left"] - p["tokens"] / 2) < p["tokens"] * 0.01
-        assert "they sold 50%" in ct.feed[0]["action"]
+        assert "they sold 50.0%" in ct.feed[0]["action"]
         rest = dict(leader_trade("sell", 0.5, 32.5, "S3"), tokens=buy["tokens"] / 2)
         await ct.on_leader_trade(rest)
         assert p["status"] == "closed" and not ct.open and "mirrored" in p["exit_reason"]
@@ -279,6 +279,40 @@ def test_demo_always_trades_real_amounts_even_on_a_coin_with_no_curve(tmp_path):
         bal = await ct.demo_balance()
         await ct.on_leader_trade(dict(t, sig="D2", side="sell", sol=2.2, tokens=1_000_000.0, tokens_before=1_000_000.0, tokens_after=0.0))
         assert p["status"] == "closed" and p["sol_out"] > 9 and await ct.demo_balance() > bal + 9      # sold for real SOL, not ◎0
+        await db.close()
+    asyncio.run(run())
+
+
+def test_many_tiny_sells_are_each_mirrored_exactly_never_as_a_full_exit(tmp_path):
+    async def run():
+        ct, db = await make(tmp_path)
+        await ct.set_mode("demo")
+        chain = {"bag": 0.0}                                            # what the chain says they hold
+
+        async def bal(wallet, mint):
+            return chain["bag"]
+        ct.leader_token_balance = bal
+        buy = leader_trade("buy", 1.0, 32.0, "T1", bal=20.0)
+        chain["bag"] = buy["tokens"] * 10                               # they already held 9× this from before we followed them
+        await ct.on_leader_trade(buy)
+        p = next(iter(ct.open.values()))
+        await ct._sync_bag((W, M), 0)                                   # (runs 1.5 s after their buy in production)
+        assert abs(ct.leader_pos[(W, M)] - buy["tokens"] * 10) < 1
+        left = p["tokens"]
+        for i in range(10):                                             # ten tiny sells of 1% of their (real) bag each
+            sold = ct.leader_pos[(W, M)] * 0.01
+            chain["bag"] -= sold
+            await ct.on_leader_trade(dict(leader_trade("sell", 0.01, 32.9, f"TS{i}"), tokens=sold))
+            left *= 0.99
+            assert p["status"] == "open" and abs(p["tokens_left"] - left) < p["tokens"] * 0.001, (i, p["tokens_left"] / p["tokens"])
+        assert "1.0%" in ct.feed[0]["action"]
+
+        # a bag we never saw them buy (state lost): a small sell must not be read as "everything"
+        ct.leader_pos[(W, M)] = 0.0
+        sold = chain["bag"] * 0.02
+        chain["bag"] -= sold
+        await ct.on_leader_trade(dict(leader_trade("sell", 0.02, 32.8, "TX"), tokens=sold))
+        assert p["status"] == "open" and abs(p["tokens_left"] - left * 0.98) < p["tokens"] * 0.001
         await db.close()
     asyncio.run(run())
 

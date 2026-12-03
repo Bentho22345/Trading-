@@ -146,6 +146,8 @@ class CopyTrader:
         await self.load()
         tasks = [asyncio.create_task(self.chain.run()), asyncio.create_task(self.prices.poll_loop()), asyncio.create_task(self.htx.run())]
         await self.refresh_leader_balances()
+        for p in list(self.open.values()):
+            asyncio.get_running_loop().create_task(self._sync_bag((p["wallet"], p["mint"]), 0))
         n = 0
         try:
             while True:
@@ -312,15 +314,21 @@ class CopyTrader:
             self.leader_sol[t["wallet"]] = (time.time(), max(0.0, float(bal) - lsol if t["side"] == "buy" else float(bal) + lsol))
         return w, before, tokens
 
+    def _after_buy(self, t: dict[str, Any]) -> None:
+        if t["side"] == "buy" and t.get("tokens_after") is None and self.c["mode"] != "off":
+            asyncio.get_running_loop().create_task(self._sync_bag((t["wallet"], t["mint"])))
+
     async def dispatch(self, t: dict[str, Any]) -> None:
         """What the watchers call: book it in order, then act without holding up the next notification."""
         got = self._intake(t)
         if got:
+            self._after_buy(t)
             asyncio.get_running_loop().create_task(self._act(t, *got))
 
     async def on_leader_trade(self, t: dict[str, Any]) -> None:
         got = self._intake(t)
         if got:
+            self._after_buy(t)
             await self._act(t, *got)
 
     async def _act(self, t: dict[str, Any], w: dict[str, Any], before: float, tokens: float) -> None:
@@ -453,28 +461,55 @@ class CopyTrader:
         key = (t["wallet"], t["mint"])
         if t.get("_credited") and sold <= max(1e-9, t["_credited"] * 0.02):
             return "they sold — already mirrored by the balance check", None
-        frac = 1.0 if before <= 0 else min(1.0, sold / before)
         after = t.get("tokens_after")
-        if before > 0 and (before - sold <= before * 0.05 or (after is not None and float(after) <= before * 0.05)):
-            frac = 1.0                                                           # dust left: they're out
+        if after is None and (before <= 0 or sold >= before * 0.995):
+            before = await self._verify_bag(key, before, sold)                   # looks like "all of it": check what they really hold
+        if after is not None:
+            before = max(before, float(after) + sold)                           # the transaction's own numbers win
+        frac = 1.0 if before <= 0 else min(1.0, sold / before)
+        if before > 0 and (before - sold <= before * 0.005 or (after is not None and float(after) <= before * 0.005)):
+            frac = 1.0                                                           # under 0.5% of their bag left: they're out
         if key in self.inflight:
-            self.inflight[key].append((frac, f"mirrored their sell ({frac * 100:.0f}% of their bag)"))
+            self.inflight[key].append((frac, f"mirrored their sell ({frac * 100:.1f}% of their bag)"))
             self.stats["sells_queued"] += 1
-            return f"they sold {frac * 100:.0f}% → queued: our buy is still landing, sells the moment it does", None
+            return f"they sold {frac * 100:.1f}% → queued: our buy is still landing, sells the moment it does", None
         hit = [p for p in self.open.values() if p["wallet"] == t["wallet"] and p["mint"] == t["mint"]]
         if not hit:
-            return f"they sold {frac * 100:.0f}% (we hold none)", None
+            return f"they sold {frac * 100:.1f}% (we hold none)", None
         acted = []
         for p in hit:
             p.pop("_recon", None)
             self.brain.leader_sold(p["id"], frac)
             if self.c["exits"]["mirror"]:
                 left = p["tokens_left"] * (1 - frac)
-                f = 1.0 if frac >= 0.95 or left * (p["last_price_sol"] or 0) < 0.002 else frac
-                queued = await self.sell(p, f, f"mirrored their sell ({frac * 100:.0f}% of their bag)")
+                f = 1.0 if frac >= 0.995 or left * (p["last_price_sol"] or 0) < 0.00005 else frac   # exact fraction, every time
+                queued = await self.sell(p, f, f"mirrored their sell ({frac * 100:.1f}% of their bag)")
                 self.stats["sells_mirrored"] += 1
-                acted.append(f"{'queued' if queued else 'sold'} {f * 100:.0f}%")
-        return (f"they sold {frac * 100:.0f}% → " + (", ".join(acted) if acted else "held (mirroring sells is off)")), hit[0]["id"]
+                acted.append(f"{'queued' if queued else 'sold'} {f * 100:.1f}%")
+        return (f"they sold {frac * 100:.1f}% → " + (", ".join(acted) if acted else "held (mirroring sells is off)")), hit[0]["id"]
+
+    async def _verify_bag(self, key: tuple[str, str], before: float, sold: float) -> float:
+        """Before treating a sell as their whole bag, ask the chain what they still hold (a bag we only partly saw — bought
+        before you followed them, or before a restart — would otherwise make a tiny sell look like 100%)."""
+        try:
+            left = await asyncio.wait_for(self.leader_token_balance(*key), 1.5)
+        except Exception:  # noqa: BLE001
+            left = None
+        if left is None:
+            return before
+        self.leader_pos[key] = left
+        return max(before, left + sold)
+
+    async def _sync_bag(self, key: tuple[str, str], delay: float = 1.5) -> None:
+        """After their buy: learn their real bag (it may include coins bought before we were watching). Only ever raises
+        our count — a drop is a sell, and sells are handled by the sell path and the balance check."""
+        await asyncio.sleep(delay)
+        try:
+            bal = await self.leader_token_balance(*key)
+        except Exception:  # noqa: BLE001
+            return
+        if bal is not None and bal > self.leader_pos.get(key, 0.0):
+            self.leader_pos[key] = bal
 
     # ---------------- missed sells: their real token balance ----------------
     async def _rpc(self, method: str, params: list[Any]) -> Any:
