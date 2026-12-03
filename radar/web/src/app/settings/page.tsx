@@ -6,9 +6,10 @@ type Cfg = {
   mode: string; size_sol: number; size_mode: 'brain' | 'fixed' | 'ratio'; ratio: number; max_buy_sol: number; max_buy_sol_hard: number; min_leader_sol: number;
   max_chase_pct: number; max_open: number; max_per_wallet: number; copy_adds: boolean; learn_sizing: boolean; daily_loss_limit_sol: number;
   exits: { brain: boolean; mirror: boolean; stop_loss_pct: number; take_profit_pct: number; trailing_pct: number; max_hold_min: number };
-  exec: { slippage_pct: number; priority_fee_sol: number };
+  exec: { slippage_pct: number; priority_fee_sol: number; route: 'auto' | 'lightning' | 'local' };
 };
-type Overview = { settings: Cfg; demo_balance: number; trading_wallet: { pubkey: string | null; sol: number | null; payout: string | null }; password_set: boolean };
+type Overview = { settings: Cfg; demo_balance: number; trading_wallet: { pubkey: string | null; sol: number | null; payout: string | null }; password_set: boolean;
+  route: 'lightning' | 'local'; lightning: { key: boolean; pubkey: string | null; sol: number | null } };
 
 export default function SettingsPage() {
   const [o, setO] = useState<Overview | null>(null);
@@ -59,6 +60,18 @@ export default function SettingsPage() {
       </Card>
 
       <Card title="Execution (real money)">
+        <Row label="Send copies through">
+          {(['auto', 'lightning', 'local'] as const).map((r) => (
+            <button key={r} onClick={() => setX({ route: r })} className={`rounded-full border px-3 py-1 text-[12px] ${c.exec.route === r ? 'border-accent bg-accent/20' : 'border-white/15 text-white/55'}`}>
+              {r === 'auto' ? 'Auto' : r === 'lightning' ? '⚡ PumpPortal Lightning' : 'Radar trading wallet'}</button>))}
+        </Row>
+        <p className="text-[11.5px] text-white/50">
+          {o.route === 'lightning'
+            ? <>⚡ Now: <b className="text-white">Lightning</b> — one call; PumpPortal signs and lands the trade from your PumpPortal-linked wallet (the fastest route). Fund that wallet with the SOL you copy with
+              {o.lightning.pubkey ? <> · <span className="num">{o.lightning.pubkey.slice(0, 6)}…</span>{o.lightning.sol != null ? ` holds ◎${o.lightning.sol.toFixed(4)}` : ''}</> : ' (add its address on Connectors → PumpPortal to see its balance here)'}.</>
+            : <>Now: <b className="text-white">Radar trading wallet</b> — the swap is built (PumpPortal / Jupiter), signed here and sent through your RPC.
+              {!o.lightning.key && ' Add a PumpPortal API key on Connectors to unlock Lightning.'}</>}
+        </p>
         <Num label="Slippage (%)" v={c.exec.slippage_pct} on={(v) => setX({ slippage_pct: v })} hint="memecoins move fast: too tight and copies fail" />
         <Num label="Priority fee (◎)" v={c.exec.priority_fee_sol} on={(v) => setX({ priority_fee_sol: v })} step={0.0001} hint="higher lands faster; 0.001 is a good start" />
       </Card>

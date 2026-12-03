@@ -26,6 +26,22 @@ class FakeWallet:
     def __init__(self):
         self.sol_cached = (time.time(), 50.0)
         self.bought, self.sold = [], []
+        self.lightning_key, self.lightning_pub, self.lightning_sol = None, None, (0.0, 0.0)
+        self.lbought, self.lsold, self.settled = [], [], []
+
+    async def lightning_buy(self, mint, sol, slip, prio):
+        self.lbought.append((mint, sol))
+        return {"sig": f"BUYL{len(self.lbought)}", "route": "lightning"}
+
+    async def lightning_sell(self, mint, tokens, all_, slip, prio):
+        self.lsold.append((mint, tokens, all_))
+        return {"sig": f"SELLL{len(self.lsold)}", "route": "lightning"}
+
+    async def refresh_lightning(self):
+        return None
+
+    async def warm(self):
+        return None
 
     async def pubkey(self):
         return "Trade" + "w" * 39
@@ -44,7 +60,8 @@ class FakeWallet:
         self.sold.append((mint, tokens, all_))
         return {"sig": f"SELL{len(self.sold)}", "route": "pumpportal"}
 
-    async def settle(self, sig):
+    async def settle(self, sig, payer=False):
+        self.settled.append((sig, payer))
         await asyncio.sleep(0.03)                                       # confirmation takes a moment
         return {"tokens": 1_000_000.0, "sol": 0.25} if sig.startswith("BUY") else {"tokens": 1_000_000.0, "sol": 0.4}
 
@@ -175,5 +192,34 @@ def test_wallets_and_settings_round_trip(tmp_path):
         assert ct2.c["exits"]["stop_loss_pct"] == 20 and W in ct2.wallets
         await ct.remove_wallet(W)
         assert W not in ct.wallets
+        await db.close()
+    asyncio.run(run())
+
+
+def test_lightning_is_used_when_a_pumpportal_key_is_set_and_sells_go_the_same_way(tmp_path):
+    async def run():
+        fw = FakeWallet()
+        fw.lightning_key = "k" * 40
+        ct, db = await make(tmp_path, fw)
+        assert ct.route() == "lightning"
+        ct.c["mode"] = "real"
+        await ct.on_leader_trade(leader_trade("buy", 1.0, 34.0, "L1"))
+        p = next(iter(ct.open.values()))
+        assert fw.lbought and not fw.bought and p["meta"]["route"] == "lightning"
+        for _ in range(20):
+            await asyncio.sleep(0.01)
+            if p["status"] == "open":
+                break
+        assert ("BUYL1", True) in fw.settled                           # settled from PumpPortal's wallet (the fee payer)
+        fw.lightning_key = None                                         # even if the key were removed, the tokens sit in that wallet:
+        p["meta"]["route"] = "lightning"                                # the copy still sells through Lightning
+        await ct.on_leader_trade(dict(leader_trade("sell", 1.0, 34.99, "L2"), tokens=10 ** 12))
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if p["status"] == "closed":
+                break
+        assert fw.lsold and not fw.sold and p["status"] == "closed"
+        await ct.save({"exec": {"route": "local"}})
+        assert ct.route() == "local"
         await db.close()
     asyncio.run(run())

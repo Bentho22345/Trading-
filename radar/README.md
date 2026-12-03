@@ -23,8 +23,13 @@ On Render: the `memecoin-radar` service in the repo's `render.yaml` (Docker, Sta
 2. **Judged.** The copy brains decide in microseconds: is this wallet benched? how late are we (price already past their
    fill)? how big did they go vs their usual size? → copy or skip, and how big.
 3. **Sent.** Demo fills on the exact pump.fun bonding-curve / PumpSwap constant-product maths ~0.8 s later (like a real
-   transaction landing). Real money signs with a cached key and sends immediately (PumpPortal local transaction, Jupiter
-   fallback, your priority fee); the exact fill is read back from the chain afterwards.
+   transaction landing). Real money goes out at once by one of two routes (Settings → Execution; Auto picks Lightning when
+   a PumpPortal key is set):
+   - **⚡ PumpPortal Lightning** — the fastest: one HTTPS call, PumpPortal signs and lands the trade from your
+     PumpPortal-linked wallet (fund that wallet). The connection is kept warm so a copy never pays a TLS handshake.
+   - **Radar trading wallet** — PumpPortal local transaction (Jupiter fallback), signed here with a cached key, sent
+     through your RPC.
+   Either way the exact fill is read back from the chain afterwards, and a copy always sells through the route that bought it.
 4. **Followed.** Their sells are mirrored by **fraction** (they sell half their bag → you sell half yours). Live prices for
    the coins you hold come from the same websocket (`logsSubscribe` per coin), PumpPortal and Jupiter; stop loss,
    take-profit, trailing stop and max hold run on every tick.

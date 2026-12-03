@@ -98,6 +98,9 @@ class TradingWallet:
         self.client = httpx.AsyncClient(timeout=20, limits=httpx.Limits(max_keepalive_connections=10, keepalive_expiry=120))
         self._kp_cache: Any = None                           # decrypted once: no AES work on the hot path
         self.sol_cached: tuple[float, float] = (0.0, 0.0)    # (ts, SOL balance) refreshed in the background
+        self.lightning_key: str | None = None                # PumpPortal API key: Lightning trades from its linked wallet
+        self.lightning_pub: str | None = None                # that linked wallet's address (optional: shows its balance)
+        self.lightning_sol: tuple[float, float] = (0.0, 0.0)
 
     async def info(self) -> dict[str, Any] | None:
         return await self.cfg.kv_get("autopilot:wallet")
@@ -266,16 +269,21 @@ class TradingWallet:
         sig = await self.chain.send(await self.sign(raw))
         return {"sig": sig, "route": route}
 
-    async def settle(self, sig: str) -> dict[str, Any]:
-        """Wait for the transaction, then read exactly what it did to this wallet (token and SOL deltas)."""
+    async def settle(self, sig: str, payer: bool = False) -> dict[str, Any]:
+        """Wait for the transaction, then read exactly what it did to the wallet that signed it (token and SOL deltas).
+        payer=True: a Lightning trade — the wallet is PumpPortal's linked wallet, i.e. the transaction's fee payer."""
         from .watcher import parse_tx
         if not await self.chain.confirm(sig, timeout=60):
             raise TradeError(f"not confirmed in time (signature {sig})")
-        pub = await self.pubkey()
+        pub = None if payer else await self.pubkey()
         for _ in range(6):
             tx = await self.chain.rpc("getTransaction", [sig, {"encoding": "jsonParsed", "commitment": "confirmed",
                                                                "maxSupportedTransactionVersion": 0}])
             if tx:
+                if pub is None:
+                    k0 = (((tx.get("transaction") or {}).get("message") or {}).get("accountKeys") or [None])[0]
+                    pub = k0["pubkey"] if isinstance(k0, dict) else k0
+                    self.lightning_pub = self.lightning_pub or pub
                 p = parse_tx(tx, pub)
                 if p:
                     exec_h.ok()
@@ -283,3 +291,47 @@ class TradingWallet:
                 break
             await asyncio.sleep(0.5)
         raise TradeError("confirmed, but the swap couldn't be read back from the chain")
+
+    # ---------------- PumpPortal Lightning: one call, PumpPortal signs and lands it ----------------
+    async def _lightning(self, action: str, mint: str, amount: float | str, in_sol: bool, slippage_pct: float, prio_sol: float) -> str:
+        if not self.lightning_key:
+            raise TradeError("Lightning needs a PumpPortal API key (Connectors)")
+        url = os.environ.get("PUMPPORTAL_LIGHTNING_URL", "https://pumpportal.fun/api/trade")
+        r = await self.client.post(url, params={"api-key": self.lightning_key},
+                                   json={"action": action, "mint": mint, "amount": amount, "denominatedInSol": "true" if in_sol else "false",
+                                         "slippage": slippage_pct, "priorityFee": prio_sol, "pool": "auto"})
+        try:
+            j = r.json()
+        except ValueError:
+            j = {}
+        if r.status_code != 200 or j.get("errors") or not j.get("signature"):
+            raise TradeError(f"PumpPortal Lightning {r.status_code}: {str(j.get('errors') or r.text)[:200]}")
+        exec_h.ok()
+        return j["signature"]
+
+    async def lightning_buy(self, mint: str, sol: float, slippage_pct: float, prio_sol: float) -> dict[str, Any]:
+        ts, bal = self.lightning_sol
+        if ts and bal < sol + prio_sol + 0.003:
+            raise TradeError(f"PumpPortal wallet has {bal:.4f} SOL — not enough for a {sol} SOL copy plus fees")
+        sig = await self._lightning("buy", mint, sol, True, slippage_pct, prio_sol)
+        if ts:
+            self.lightning_sol = (ts, bal - sol - prio_sol)
+        return {"sig": sig, "route": "lightning"}
+
+    async def lightning_sell(self, mint: str, tokens: float, all_: bool, slippage_pct: float, prio_sol: float, decimals: int = 6) -> dict[str, Any]:
+        amount: float | str = "100%" if all_ else round(tokens, decimals)
+        return {"sig": await self._lightning("sell", mint, amount, False, slippage_pct, prio_sol), "route": "lightning"}
+
+    async def refresh_lightning(self) -> float | None:
+        if not self.lightning_pub:
+            return None
+        bal = await self.chain.sol_balance(self.lightning_pub)
+        self.lightning_sol = (time.time(), bal)
+        return bal
+
+    async def warm(self) -> None:
+        """Keep the TLS connection to PumpPortal open so the next copy skips the handshake."""
+        try:
+            await self.client.head(os.environ.get("PUMPPORTAL_LIGHTNING_URL", "https://pumpportal.fun/api/trade"))
+        except httpx.HTTPError:
+            pass

@@ -49,7 +49,8 @@ DEFAULT: dict[str, Any] = {
     "learn_sizing": True,
     "daily_loss_limit_sol": 0.0,        # real money: stop copying for the day after losing this much (0 = off)
     "exits": {"brain": True, "mirror": True, "stop_loss_pct": 45, "take_profit_pct": 0, "trailing_pct": 0, "max_hold_min": 0},
-    "exec": {"slippage_pct": 25, "priority_fee_sol": 0.001},
+    "exec": {"slippage_pct": 25, "priority_fee_sol": 0.001,
+             "route": "auto"},          # auto (Lightning when a PumpPortal key is set) | lightning | local (Radar's trading wallet)
 }
 
 
@@ -77,6 +78,7 @@ def validate(c: dict[str, Any]) -> dict[str, Any]:
     x = c["exec"]
     x["slippage_pct"] = max(1, min(99, float(x["slippage_pct"])))
     x["priority_fee_sol"] = max(0.0, min(0.05, float(x["priority_fee_sol"])))
+    x["route"] = x["route"] if x["route"] in ("auto", "lightning", "local") else "auto"
     return c
 
 
@@ -137,8 +139,14 @@ class CopyTrader:
                     if self._brain_dirty and time.time() - self._brain_dirty > 10:
                         self._brain_dirty = 0.0
                         await self.cfg.kv_set("copy:brain", self.brain.state())
-                    if n % 15 == 0 and self.c["mode"] == "real":
-                        await self.wallet.refresh_balance()
+                    if self.c["mode"] == "real":
+                        if self.route() == "lightning":
+                            if n % 45 == 0:
+                                await self.wallet.warm()                         # TLS stays open: no handshake on the next copy
+                            if n % 15 == 0:
+                                await self.wallet.refresh_lightning()
+                        elif n % 15 == 0:
+                            await self.wallet.refresh_balance()
                     if n % 60 == 0:
                         await self.equity_tick()
                 except Exception as e:  # noqa: BLE001
@@ -182,6 +190,14 @@ class CopyTrader:
         w = self.wallets.get(wallet) or {}
         return w.get("label") or f"{wallet[:4]}…{wallet[-4:]}"
 
+    def route(self) -> str:
+        """Where real copies execute: PumpPortal Lightning (one call, PumpPortal signs and lands it — fastest) or Radar's own
+        trading wallet (PumpPortal local transaction / Jupiter, signed here, sent through your RPC)."""
+        r = self.c["exec"]["route"]
+        if r == "auto":
+            return "lightning" if getattr(self.wallet, "lightning_key", None) else "local"
+        return r
+
     # ---------------- settings / mode ----------------
     async def save(self, patch: dict[str, Any]) -> dict[str, Any]:
         patch = {k: v for k, v in (patch or {}).items() if k != "mode"}        # mode has its own guarded path
@@ -199,10 +215,16 @@ class CopyTrader:
                 raise ValueError("Re-enter your password to switch on real copying")
             if confirm.strip().upper() != REAL_PHRASE:
                 raise ValueError(f"Type exactly: {REAL_PHRASE}")
-            if not await self.wallet.pubkey():
-                raise ValueError("Create and fund a trading wallet first (Settings)")
-            await self.wallet.refresh_balance()
-            await self.wallet._kp()                                              # decrypt once now, not on the first copy
+            if self.route() == "lightning":
+                if not getattr(self.wallet, "lightning_key", None):
+                    raise ValueError("Lightning needs your PumpPortal API key (Connectors) — or switch execution to your trading wallet")
+                await self.wallet.refresh_lightning()
+                await self.wallet.warm()
+            else:
+                if not await self.wallet.pubkey():
+                    raise ValueError("Create and fund a trading wallet first (Settings)")
+                await self.wallet.refresh_balance()
+                await self.wallet._kp()                                          # decrypt once now, not on the first copy
         self.c["mode"] = mode if mode in ("off", "demo", "real") else "off"
         await self.cfg.kv_set("copy:cfg", self.c)
         self.note("mode", f"Copying {'OFF — watching only' if self.c['mode'] == 'off' else self.c['mode'].upper()}")
@@ -244,11 +266,7 @@ class CopyTrader:
         before = self.leader_pos.get(key, 0.0)
         tokens = float(t.get("tokens") or 0)
         self.leader_pos[key] = before + tokens if t["side"] == "buy" else max(0.0, before - tokens)
-        tid = await self.db.exec("INSERT OR IGNORE INTO copy_trades (ts, wallet, sig, mint, symbol, side, sol, tokens, price_sol, mcap_sol, "
-                                 "source, detect_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                                 (now, t["wallet"], sig, t["mint"], self.symbols.get(t["mint"]), t["side"], t.get("sol"), tokens,
-                                  t.get("price_sol"), t.get("mcap_sol"), t.get("source"), None))
-        try:
+        try:                                                                     # act first; write the log after the order is out
             if t["side"] == "buy":
                 action, pid = await self._copy_buy(t, w)
             else:
@@ -257,8 +275,10 @@ class CopyTrader:
             action, pid = f"error: {e}"[:160], None
             self.stats["errors"] += 1
             self.stats["last_error"] = action
-        if tid:
-            await self.db.exec("UPDATE copy_trades SET action=?, position_id=? WHERE id=?", (action, pid, tid))
+        await self.db.exec("INSERT OR IGNORE INTO copy_trades (ts, wallet, sig, mint, symbol, side, sol, tokens, price_sol, mcap_sol, "
+                           "source, detect_ms, action, position_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           (now, t["wallet"], sig, t["mint"], self.symbols.get(t["mint"]), t["side"], t.get("sol"), tokens,
+                            t.get("price_sol"), t.get("mcap_sol"), t.get("source"), None, action, pid))
         ev = {"ts": now, "wallet": t["wallet"], "label": self.label(t["wallet"]), "mint": t["mint"], "symbol": self.symbols.get(t["mint"]),
               "side": t["side"], "sol": t.get("sol"), "source": t.get("source"), "action": action, "position_id": pid,
               "detect_to_order_ms": round((time.time() - (t.get("detected") or now)) * 1000)}
@@ -349,8 +369,12 @@ class CopyTrader:
         px = e["px"] if e else (t.get("price_sol") or 0)
         sig, curve_s, tokens, status = None, None, 0.0, "open"
         t0 = time.time()
+        route = self.route() if mode == "real" else "demo"
         if mode == "real":
-            res = await self.wallet.fast_buy(mint, size, slip_pct, prio)
+            if route == "lightning":
+                res = await self.wallet.lightning_buy(mint, size, slip_pct, prio)
+            else:
+                res = await self.wallet.fast_buy(mint, size, slip_pct, prio)
             sig, status = res["sig"], "pending"
             if mkt:
                 k, v, fee = mkt
@@ -376,7 +400,7 @@ class CopyTrader:
             await self._persist(p)
         else:
             meta = {"slip": round(slip, 4), "trust": d["trust"], "probe": d["probe"], "conviction": d["conviction"], "leader_sol": t.get("sol"),
-                    "source": t.get("source"), "adds": 0}
+                    "source": t.get("source"), "adds": 0, "route": route}
             pid = await self.db.exec(
                 "INSERT INTO copy_positions (mode, wallet, mint, symbol, opened, entry_price_sol, leader_price_sol, sol_in, tokens, tokens_left, "
                 "sol_out, peak_price_sol, last_price_sol, status, buy_sig, leader_sig, curve_s, play, meta_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -392,16 +416,16 @@ class CopyTrader:
         if mode == "demo" and self.fill_latency > 0 and curve_s is not None:
             p["fill_at"] = time.time() + self.fill_latency
         await self._order(mode, p["id"], "buy", mint, size + prio, tokens, px, sig, "sent" if mode == "real" else "filled", None,
-                          f"copy of {self.label(t['wallet'])}", lat)
+                          f"copy of {self.label(t['wallet'])}" + (f" · {route}" if mode == "real" else ""), lat)
         if mode == "real":
-            asyncio.get_running_loop().create_task(self._settle_buy(p, sig, sol_in))
+            asyncio.get_running_loop().create_task(self._settle_buy(p, sig, sol_in, route == "lightning"))
             await self.alerts.send("buy", f"🪞 COPIED {self.label(t['wallet'])} · ${self.symbols.get(mint) or mint[:6]}",
                                    f"◎{size:.3f} sent · {slip * 100:+.0f}% vs their fill", token=mint, dedupe=f"copy:buy:{sig}", ttl=86400)
         return p
 
-    async def _settle_buy(self, p: dict[str, Any], sig: str, sol_in: float) -> None:
+    async def _settle_buy(self, p: dict[str, Any], sig: str, sol_in: float, payer: bool = False) -> None:
         try:
-            got = await self.wallet.settle(sig)
+            got = await self.wallet.settle(sig, payer=payer) if payer else await self.wallet.settle(sig)
             p["tokens"] = p["tokens_left"] = got["tokens"]
             p["sol_in"] = got["sol"] + self.c["exec"]["priority_fee_sol"]
             p["entry_price_sol"] = p["sol_in"] / got["tokens"] if got["tokens"] else p["entry_price_sol"]
@@ -457,9 +481,11 @@ class CopyTrader:
             px = e["px"] if e else p["last_price_sol"]
             prio, sig, t0 = self.c["exec"]["priority_fee_sol"], None, time.time()
             if p["mode"] == "real":
-                res = await self.wallet.fast_sell(p["mint"], qty, frac >= 0.999, self.c["exec"]["slippage_pct"], prio)
+                lightning = p["meta"].get("route") == "lightning"            # tokens sit where they were bought: sell the same way
+                seller = self.wallet.lightning_sell if lightning else self.wallet.fast_sell
+                res = await seller(p["mint"], qty, frac >= 0.999, self.c["exec"]["slippage_pct"], prio)
                 sig = res["sig"]
-                got = await self._settle_sell(sig, qty, px)
+                got = await self._settle_sell(sig, qty, px, lightning)
             else:
                 mkt = self.prices.market(p["mint"])
                 cs = p.get("curve_s")
@@ -497,9 +523,9 @@ class CopyTrader:
             self.busy.discard(p["id"])
             await self.publish()
 
-    async def _settle_sell(self, sig: str, qty: float, px: float | None) -> float:
+    async def _settle_sell(self, sig: str, qty: float, px: float | None, payer: bool = False) -> float:
         try:
-            got = await self.wallet.settle(sig)
+            got = await self.wallet.settle(sig, payer=payer) if payer else await self.wallet.settle(sig)
             return got["sol"]
         except Exception:  # noqa: BLE001 - confirmed later or not readable: book the estimate, the wallet balance is the truth
             return qty * (px or 0) * 0.97
@@ -601,7 +627,12 @@ class CopyTrader:
 
     async def equity(self, mode: str) -> float:
         held = sum(p["tokens_left"] * (p["last_price_sol"] or 0) for p in self.open.values() if p["mode"] == mode)
-        cash = await self.demo_balance() if mode == "demo" else (self.wallet.sol_cached[1] if self.wallet else 0.0)
+        if mode == "demo":
+            cash = await self.demo_balance()
+        elif self.route() == "lightning":
+            cash = self.wallet.lightning_sol[1]
+        else:
+            cash = self.wallet.sol_cached[1] if self.wallet else 0.0
         return cash + held
 
     async def equity_tick(self) -> None:
@@ -634,7 +665,7 @@ class CopyTrader:
                 "sol_out": round(p["sol_out"], 5), "x": round(x, 3) if x else None, "value_sol": round(value, 5),
                 "pnl_sol": round(p["sol_out"] + value - p["sol_in"], 5), "status": p["status"], "play": p.get("play"),
                 "play_label": PLAYS.get(p.get("play") or "", {}).get("label"), "slip_pct": round(p["meta"].get("slip", 0) * 100, 1),
-                "adds": p["meta"].get("adds", 0), "pending": bool(p.get("fill_at")) or p["status"] == "pending"}
+                "adds": p["meta"].get("adds", 0), "pending": bool(p.get("fill_at")) or p["status"] == "pending", "route": p["meta"].get("route")}
 
     async def snapshot(self, light: bool = False) -> dict[str, Any]:
         lat = sorted(self.stats["detect_to_order_ms"])
@@ -645,6 +676,7 @@ class CopyTrader:
                       "detect_to_order_ms_p50": round(lat[len(lat) // 2]) if lat else None,
                       "detect_to_order_ms_p90": round(lat[int(len(lat) * 0.9)]) if lat else None},
             "watch": {"chain": self.chain.snapshot(), "pumpportal": self.pump.snapshot(), "wallets": sum(1 for w in self.wallets.values() if w.get("enabled"))},
+            "route": self.route(),
         }
         if light:
             return out

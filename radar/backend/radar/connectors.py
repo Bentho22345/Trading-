@@ -112,8 +112,9 @@ async def t_pumpportal(v: dict[str, str]) -> str:
     k = (v.get("api_key") or "").strip()
     if len(k) < 20:
         raise ValueError("That doesn't look like a PumpPortal API key")
-    return ("Key saved — Radar subscribes to your wallets' trades on PumpPortal's stream (fastest for pump.fun / PumpSwap). "
-            "Its linked wallet must hold ≥ 0.02 SOL or PumpPortal sends nothing; the on-chain watcher keeps running either way.")
+    return ("Key saved — your wallets' trades now stream from PumpPortal, and real copies execute through Lightning (one call; PumpPortal "
+            "signs and lands it from the key's linked wallet — fund that wallet with the SOL you want to copy with). The stream needs that "
+            "wallet to hold ≥ 0.02 SOL; the on-chain watcher keeps running either way.")
 
 
 async def t_helius(v: dict[str, str]) -> str:
@@ -139,10 +140,13 @@ CATALOG: list[Connector] = [
               "PumpPortal's websocket pushes your wallets' pump.fun and PumpSwap trades the moment they land — the fastest way to see "
               "a copy signal. Since May 2026 account streams need an API key whose linked wallet holds ≥ 0.02 SOL (billed 0.01 SOL per "
               "10,000 trades). Also enables PumpPortal Lightning execution (trades from that linked wallet).",
-              "Wallet trade stream (copy signals), price stream for coins you hold, optional Lightning execution", 1,
+              "Wallet trade stream (copy signals), price stream for coins you hold, Lightning execution (fastest real copies)", 1,
               "https://pumpportal.fun/data-api/real-time",
               "pumpportal.fun → create an API key (it comes with a linked wallet) → send ≥ 0.02 SOL to that wallet → paste the key here.",
-              "0.01 SOL / 10k streamed trades", [Field("api_key", "API key", env="PUMPPORTAL_API_KEY")], t_pumpportal, "pumpportal"),
+              "0.01 SOL / 10k streamed trades · Lightning ~1% per trade",
+              [Field("api_key", "API key", env="PUMPPORTAL_API_KEY"),
+               Field("wallet_pubkey", "Linked wallet address (optional — shows its balance)", secret=False, env="PUMPPORTAL_WALLET", optional=True)],
+              t_pumpportal, "pumpportal"),
     Connector("helius", "Helius (Solana RPC)", "Speed", "key",
               "A reliable Solana RPC and websocket. The wallet watcher subscribes to every wallet you copy through it (any DEX, not just "
               "pump.fun), and trades are sent through it. Without it the public RPC is used — slower and it drops messages.",

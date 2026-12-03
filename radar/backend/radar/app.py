@@ -93,6 +93,8 @@ async def lifespan(app: FastAPI):
         """A key saved / removed on the Connectors page takes effect at once (the watcher reconnects on a new endpoint)."""
         if cid == "pumpportal":
             S.copy.pump.set_key(vals.get("api_key"))
+            S.wallet.lightning_key = vals.get("api_key") or None              # Lightning execution uses the same key
+            S.wallet.lightning_pub = vals.get("wallet_pubkey") or S.wallet.lightning_pub
             await S.copy.resync()
         elif cid == "helius":
             ep.helius_key = vals.get("api_key") or None

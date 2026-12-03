@@ -19,6 +19,7 @@ type Snap = {
   watch: { wallets: number; chain: { connected: boolean; endpoint: string; wallets_watched: number; coins_watched: number; last_error: string | null };
     pumpportal: { enabled: boolean; connected: boolean; trades_90s: number; says?: { text: string }[] } };
   real_phrase?: string; password_set?: boolean; trading_wallet?: { pubkey: string | null; sol: number | null };
+  route?: 'lightning' | 'local'; lightning?: { key: boolean; pubkey: string | null; sol: number | null };
 };
 
 const sym = (s: string | null, mint: string) => (s ? `$${s}` : `${mint.slice(0, 4)}…${mint.slice(-4)}`);
@@ -172,7 +173,8 @@ export default function CopyPage() {
           </div>
         </section>
       </div>
-      {realOpen && <RealModal phrase={d.real_phrase || ''} hasWallet={!!d.trading_wallet?.pubkey} locked={!!d.password_set} onClose={() => { setRealOpen(false); load(); }} />}
+      {realOpen && <RealModal phrase={d.real_phrase || ''} lightning={d.route === 'lightning'} hasWallet={d.route === 'lightning' ? !!d.lightning?.key : !!d.trading_wallet?.pubkey}
+        locked={!!d.password_set} onClose={() => { setRealOpen(false); load(); }} />}
     </div>
   );
 }
@@ -191,7 +193,7 @@ function Light({ on, warn }: { on: boolean; warn?: boolean }) {
   return <span className={`h-1.5 w-1.5 rounded-full ${warn ? 'bg-white/30' : on ? 'bg-up live-dot' : 'bg-down'}`} />;
 }
 
-function RealModal({ phrase, hasWallet, locked, onClose }: { phrase: string; hasWallet: boolean; locked: boolean; onClose: () => void }) {
+function RealModal({ phrase, hasWallet, lightning, locked, onClose }: { phrase: string; hasWallet: boolean; lightning: boolean; locked: boolean; onClose: () => void }) {
   const [pw, setPw] = useState('');
   const [typed, setTyped] = useState('');
   const [err, setErr] = useState<string | null>(null);
@@ -201,9 +203,11 @@ function RealModal({ phrase, hasWallet, locked, onClose }: { phrase: string; has
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
       <div className="glass w-full max-w-md rounded-2xl border border-down/40 p-5" onClick={(e) => e.stopPropagation()}>
         <div className="display text-[28px] text-down">Real money</div>
-        <p className="mt-1 text-[13px] text-white/65">Copies are sent from your trading wallet with real SOL, capped per copy (Settings). Only risk what you can lose.</p>
+        <p className="mt-1 text-[13px] text-white/65">
+          {lightning ? '⚡ Copies execute through PumpPortal Lightning from your PumpPortal-linked wallet' : 'Copies are sent from your Radar trading wallet'} with real SOL,
+          capped per copy (Settings). Only risk what you can lose.</p>
         {!locked && <p className="mt-2 text-[12px] text-warn">Lock the site first: create an account (or set RADAR_PASSWORD).</p>}
-        {!hasWallet && <p className="mt-2 text-[12px] text-warn">Create and fund a trading wallet on the Settings page first.</p>}
+        {!hasWallet && <p className="mt-2 text-[12px] text-warn">{lightning ? 'Add your PumpPortal API key on Connectors first.' : 'Create and fund a trading wallet on the Settings page first.'}</p>}
         <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Your password" className="mt-3 w-full rounded-lg border border-white/15 bg-black/40 px-3 py-2" />
         <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={phrase} className="mt-2 w-full rounded-lg border border-white/15 bg-black/40 px-3 py-2 text-[12px]" />
         <p className="mt-1 text-[11px] text-white/45">Type exactly: <b>{phrase}</b></p>

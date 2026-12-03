@@ -24,8 +24,11 @@ async def _pw(request: Request, given: str | None) -> bool:
 async def overview() -> dict[str, Any]:
     ct = S.copy
     pub = await S.wallet.pubkey()
-    return {**(await ct.snapshot()), "trading_wallet": {"pubkey": pub, "sol": round(S.wallet.sol_cached[1], 4) if pub else None,
+    w = S.wallet
+    return {**(await ct.snapshot()), "trading_wallet": {"pubkey": pub, "sol": round(w.sol_cached[1], 4) if pub else None,
                                                         "payout": await S.cfg.kv_get("autopilot:payout")},
+            "lightning": {"key": bool(w.lightning_key), "pubkey": w.lightning_pub,
+                          "sol": round(w.lightning_sol[1], 4) if w.lightning_sol[0] else None},
             "password_set": auth.protected()}
 
 
