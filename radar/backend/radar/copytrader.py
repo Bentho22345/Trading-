@@ -118,7 +118,16 @@ class CopyTrader:
 
     # ---------------- lifecycle ----------------
     async def load(self) -> None:
-        self.c = validate(merge(DEFAULT, await self.cfg.kv_get("copy:cfg") or {}))
+        saved = await self.cfg.kv_get("copy:cfg") or {}
+        upgrade = bool(saved) and "bankroll_sol" not in saved
+        if upgrade:                                # settings from before exact copying: drop the old
+            for k in ("size_mode", "size_sol", "max_buy_sol", "min_leader_sol", "max_chase_pct", "max_open", "max_per_wallet",
+                      "learn_sizing"):                                           # filters/defaults that skipped or reshaped trades
+                saved.pop(k, None)
+            saved["exits"] = {"mirror": True}
+        self.c = validate(merge(DEFAULT, saved))
+        if upgrade:
+            await self.cfg.kv_set("copy:cfg", self.c)
         self.brain.restore(await self.cfg.kv_get("copy:brain"))
         for r in await self.db.all("SELECT * FROM copy_wallets"):
             self.wallets[r["address"]] = r

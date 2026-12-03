@@ -302,6 +302,24 @@ def test_wallets_and_settings_round_trip(tmp_path):
     asyncio.run(run())
 
 
+def test_old_saved_settings_are_upgraded_to_exact_copying(tmp_path):
+    async def run():
+        db = DB(tmp_path / "o.db")
+        await db.open()
+        cfg = Config(db)
+        await cfg.kv_set("copy:cfg", {"mode": "demo", "size_mode": "brain", "size_sol": 0.5, "max_buy_sol": 5, "min_leader_sol": 0.05,
+                                      "max_chase_pct": 35, "learn_sizing": True, "max_buy_sol_hard": 0.7,
+                                      "exits": {"brain": True, "mirror": True, "stop_loss_pct": 45}})
+        ct = CopyTrader(db, cfg, FakeWallet(), Alerts())
+        await ct.load()
+        c = ct.c
+        assert c["size_mode"] == "match" and c["min_leader_sol"] == 0 and c["max_chase_pct"] == 0 and c["exits"]["stop_loss_pct"] == 0
+        assert c["mode"] == "demo" and c["max_buy_sol_hard"] == 0.7                  # your mode and real-money cap are kept
+        assert "bankroll_sol" in await cfg.kv_get("copy:cfg")
+        await db.close()
+    asyncio.run(run())
+
+
 def test_lightning_is_used_when_a_pumpportal_key_is_set_and_sells_go_the_same_way(tmp_path):
     async def run():
         fw = FakeWallet()
