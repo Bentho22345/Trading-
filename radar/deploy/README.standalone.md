@@ -1,4 +1,4 @@
-# Memecoin Radar
+# Radar · Copy Trader
 
 A personal, real-time memecoin intelligence terminal. It catches new launches, graduations, trending pools and breaking news as they happen, attaches a safety report to every token, and links you straight into your own trading terminal.
 
@@ -11,7 +11,7 @@ A personal, real-time memecoin intelligence terminal. It catches new launches, g
 2. In Render: **New → Blueprint**, then pick that repo. Render reads `render.yaml` at the repo root, which defines `memecoin-radar` (Docker, Starter plan, 2 GB persistent disk at `/app/data`).
 3. When prompted, set **`RADAR_PASSWORD`** (required, because the URL is public). The other prompted keys are optional; leave them blank and add them later on the Connectors page.
 4. Click **Apply**. The first build takes ~3–4 minutes. Render health-checks `/api/healthz`.
-5. Open `https://memecoin-radar-xxxx.onrender.com`, log in, then go to **Connectors** and paste your keys (X, Anthropic, Telegram…). Keys are encrypted with the `RADAR_SECRET` that Render generated.
+5. Open `https://memecoin-radar-xxxx.onrender.com`, log in, then go to **Connectors**, add the wallets to copy and paste your keys (Helius, PumpPortal, Telegram…). Keys are encrypted with the `RADAR_SECRET` that Render generated.
 6. Phone: open the URL in Safari/Chrome → *Add to Home Screen* (it installs as an app). Add an ntfy topic or Telegram bot for push alerts.
 
 Why Starter rather than Free: Radar holds live WebSockets and polls continuously, and keeps its database on a disk. Free instances sleep after 15 minutes and can't attach disks. With a disk attached Render deploys with a few seconds of downtime, which is fine for a personal tool. To deploy anywhere else (Railway, Fly, a VPS), run the same Docker image with a volume on `/app/data`, plus `RADAR_PASSWORD`.

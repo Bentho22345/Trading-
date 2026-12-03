@@ -14,7 +14,6 @@ ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 COPY backend/requirements.txt ./
 RUN pip install -r requirements.txt
 COPY backend/radar ./radar
-COPY config /app/config
 COPY --from=web /web/out /app/web/out
 # Data (SQLite DB + encryption key) lives on a persistent disk mounted at /app/data.
 # Runs as root so a freshly mounted host disk (Render, Docker volume) is always writable.

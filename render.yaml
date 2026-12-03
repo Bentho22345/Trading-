@@ -53,14 +53,12 @@ services:
         sync: false
       - key: RADAR_SECRET          # encrypts API keys saved on the Connectors page
         generateValue: true
-      - key: AI_DAILY_BUDGET_USD   # hard daily cap on Claude spend
-        value: "3"
       - key: RADAR_CORS_ORIGINS    # UI is served from the same origin; nothing cross-origin needed
         value: ""
       # Optional — you can also paste these later on the in-app Connectors page:
-      - key: ANTHROPIC_API_KEY
+      - key: HELIUS_API_KEY        # wallet watcher + trade sending (or a custom RPC on the Connectors page)
         sync: false
-      - key: X_BEARER_TOKEN
+      - key: PUMPPORTAL_API_KEY    # fastest pump.fun copy signals (its linked wallet needs >= 0.02 SOL)
         sync: false
       - key: TELEGRAM_BOT_TOKEN
         sync: false

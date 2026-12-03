@@ -7,15 +7,14 @@ import '@fontsource/barlow-condensed/700.css';
 import '@fontsource/barlow-condensed/800.css';
 import './globals.css';
 import { Nav } from '@/components/Nav';
-import { FlashOverlay } from '@/components/FlashOverlay';
 import { ScrollProgress } from '@/components/ScrollProgress';
 import { THEME_BOOT } from '@/lib/theme';
 import { SW } from '@/components/SW';
 import { TradeToasts } from '@/components/TradeToasts';
 
 export const metadata: Metadata = {
-  title: 'Memecoin Radar',
-  description: 'Real-time narrative, social and on-chain signal terminal',
+  title: 'Radar · Copy Trader',
+  description: 'The fastest copy trader for the Solana wallets you choose',
   manifest: '/manifest.webmanifest',
   icons: { icon: '/icon.svg', apple: '/icon-192.png' },
   appleWebApp: { capable: true, title: 'Radar', statusBarStyle: 'black-translucent' },
@@ -31,7 +30,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <ScrollProgress />
         <Nav />
         <main className="mx-auto max-w-[1920px] px-3 pb-16 pt-4 md:px-6">{children}</main>
-        <FlashOverlay />
         <SW />
         <TradeToasts />
       </body>

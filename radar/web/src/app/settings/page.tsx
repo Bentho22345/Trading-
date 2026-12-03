@@ -1,93 +1,143 @@
 'use client';
-import { useEffect, useState } from 'react';
-import { useAction } from '@/components/radar';
-import { Panel } from '@/components/ui';
+import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 
-function NumField({ label, value, onChange, step = 1 }: { label: string; value: any; onChange: (v: number) => void; step?: number }) {
-  return (
-    <label className="flex items-center gap-2"><span className="w-48 text-[11px] text-mute">{label}</span>
-      <input type="number" step={step} value={value ?? ''} onChange={(e) => onChange(+e.target.value)} className="w-24 rounded border border-line bg-panel2 px-2 py-0.5 num" /></label>
-  );
-}
+type Cfg = {
+  mode: string; size_sol: number; size_mode: 'brain' | 'fixed' | 'ratio'; ratio: number; max_buy_sol: number; max_buy_sol_hard: number; min_leader_sol: number;
+  max_chase_pct: number; max_open: number; max_per_wallet: number; copy_adds: boolean; learn_sizing: boolean; daily_loss_limit_sol: number;
+  exits: { brain: boolean; mirror: boolean; stop_loss_pct: number; take_profit_pct: number; trailing_pct: number; max_hold_min: number };
+  exec: { slippage_pct: number; priority_fee_sol: number };
+};
+type Overview = { settings: Cfg; demo_balance: number; trading_wallet: { pubkey: string | null; sol: number | null; payout: string | null }; password_set: boolean };
 
 export default function SettingsPage() {
-  const [cfg, setCfg] = useState<any>(null);
-  const [raw, setRaw] = useState<Record<string, string>>({});
-  const [spend, setSpend] = useState<any>(null);
-  const { run, Msg } = useAction();
-  const load = () => api('/api/settings').then((c) => { setCfg(c); setRaw({ scoring: JSON.stringify(c.scoring, null, 2), watch: JSON.stringify(c.watch, null, 2) }); });
-  useEffect(() => { load(); api('/api/spend').then(setSpend); }, []);
-  if (!cfg) return <p className="p-6 text-mute">Loading…</p>;
-  const sc = cfg.scoring;
-  const setSc = (path: string[], v: any) => setCfg((c: any) => {
-    const n = structuredClone(c); let o = n.scoring; for (const k of path.slice(0, -1)) o = o[k]; o[path[path.length - 1]] = v; return n;
-  });
-  const save = (name: string, body: any) => run(() => api(`/api/settings/${name}`, { method: 'POST', body: JSON.stringify(body) }), 'Saved — live immediately').then(load);
-  const vips = (cfg.watch.x_vips || []).map((v: any) => `${v.handle}${v.tier && v.tier !== 'vip' ? `:${v.tier}` : ''}`).join('\n');
+  const [o, setO] = useState<Overview | null>(null);
+  const [c, setC] = useState<Cfg | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const load = useCallback(() => api<Overview>('/api/copy').then((x) => { setO(x); setC(x.settings); }).catch(() => {}), []);
+  useEffect(() => { load(); }, [load]);
+  if (!o || !c) return <div className="mx-auto max-w-5xl pt-6"><div className="skeleton h-60" /></div>;
+  const set = (patch: Partial<Cfg>) => setC({ ...c, ...patch });
+  const setEx = (patch: Partial<Cfg['exits']>) => setC({ ...c, exits: { ...c.exits, ...patch } });
+  const setX = (patch: Partial<Cfg['exec']>) => setC({ ...c, exec: { ...c.exec, ...patch } });
+  const save = () => api('/api/copy/settings', { method: 'POST', body: JSON.stringify(c) }).then((r) => { setC(r); setMsg('Saved — live immediately'); setTimeout(() => setMsg(null), 2000); });
   return (
-    <div className="mx-auto max-w-6xl space-y-2 pt-2">
-      <div className="flex items-center gap-2"><h1 className="text-lg font-bold">Settings</h1><Msg />
-        <button onClick={() => run(() => api('/api/alerts/test', { method: 'POST' }), 'Test alert sent to every connected channel')} className="ml-auto rounded border border-line px-2 py-1">Send test alert</button></div>
-      {spend && (
-        <Panel title="API spend today (cost meter)">
-          <div className="flex flex-wrap gap-4 p-2 num text-[12px]">
-            {spend.today.map((r: any) => <span key={r.adapter}>{r.adapter}: {r.calls} calls{r.usd ? ` · $${r.usd.toFixed(4)}` : ''}</span>)}
-            <span className="text-mute">AI cap ${spend.ai_budget_usd}/day (AI_DAILY_BUDGET_USD) · X cap ${spend.x_budget_usd}/day (Connectors → X)</span>
-          </div>
-        </Panel>
-      )}
-      <div className="grid gap-2 lg:grid-cols-2">
-        <Panel title="Radar Score — weights & verdict">
-          <div className="space-y-1 p-2">
-            {Object.keys(sc.weights).map((k) => <NumField key={k} label={`weight: ${k}`} value={sc.weights[k]} step={0.05} onChange={(v) => setSc(['weights', k], v)} />)}
-            <NumField label="BUY ≥ score" value={sc.verdict.buy_min_score} onChange={(v) => setSc(['verdict', 'buy_min_score'], v)} />
-            <NumField label="WATCH ≥ score" value={sc.verdict.watch_min_score} onChange={(v) => setSc(['verdict', 'watch_min_score'], v)} />
-            <NumField label="veto: max top-10 %" value={sc.vetoes.max_top10_pct} onChange={(v) => setSc(['vetoes', 'max_top10_pct'], v)} />
-            <NumField label="veto: min liquidity $" value={sc.vetoes.min_liquidity_usd} onChange={(v) => setSc(['vetoes', 'min_liquidity_usd'], v)} />
-            <NumField label="plan: stop %" value={sc.plan.stop_pct} onChange={(v) => setSc(['plan', 'stop_pct'], v)} />
-            <NumField label="plan: time stop h" value={sc.plan.time_stop_hours} onChange={(v) => setSc(['plan', 'time_stop_hours'], v)} />
-            <NumField label="FLASH velocity σ" value={sc.narrative.breakout_sigma} step={0.5} onChange={(v) => setSc(['narrative', 'breakout_sigma'], v)} />
-            <p className="text-[11px] text-mute">Active mint/freeze authority is always a hard AVOID.</p>
-            <div className="flex gap-2 pt-1">
-              <button onClick={() => save('scoring', { weights: sc.weights, verdict: sc.verdict, vetoes: sc.vetoes, plan: sc.plan, narrative: sc.narrative })} className="rounded bg-accent/20 px-3 py-1 text-accent">Save</button>
-              <button onClick={() => run(() => api('/api/settings/scoring', { method: 'DELETE' }), 'Reset to config/scoring.yaml').then(load)} className="rounded border border-line px-3 py-1">Reset to file</button>
-            </div>
-          </div>
-        </Panel>
-        <Panel title="Watchlists — X VIPs, search terms, Telegram channels">
-          <div className="space-y-2 p-2">
-            <WatchEditor label="X VIP handles (one per line; append :news or :kol to change tier)" initial={vips}
-              onSave={(t) => save('watch', { x_vips: t.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const [h, tier] = l.replace('@', '').split(':'); return { handle: h, tier: tier || 'vip' }; }) })} />
-            <WatchEditor label="X search queries (one per line; each poll costs reads)" initial={(cfg.watch.x_search_terms || []).join('\n')}
-              onSave={(t) => save('watch', { x_search_terms: t.split('\n').map((l) => l.trim()).filter(Boolean) })} />
-            <WatchEditor label="Telegram public channels (one per line)" initial={(cfg.watch.telegram_channels || []).join('\n')}
-              onSave={(t) => save('watch', { telegram_channels: t.split('\n').map((l) => l.trim().replace('@', '')).filter(Boolean) })} />
-            <NumField label="X cost per post read ($)" value={cfg.watch.x_cost_per_post_read_usd} step={0.001} onChange={(v) => setCfg({ ...cfg, watch: { ...cfg.watch, x_cost_per_post_read_usd: v } })} />
-            <button onClick={() => save('watch', { x_cost_per_post_read_usd: cfg.watch.x_cost_per_post_read_usd })} className="rounded border border-line px-2 py-0.5 text-[11px]">save price</button>
-          </div>
-        </Panel>
-      </div>
-      {(['scoring', 'watch'] as const).map((name) => (
-        <Panel key={name} title={`Advanced: full ${name} config (JSON)`}>
-          <div className="space-y-1 p-2">
-            <textarea value={raw[name] || ''} onChange={(e) => setRaw({ ...raw, [name]: e.target.value })} rows={14} className="w-full rounded border border-line bg-panel2 p-2 font-mono text-[11px]" />
-            <button onClick={() => { try { save(name, JSON.parse(raw[name])); } catch (e: any) { alert(`Invalid JSON: ${e.message}`); } }} className="rounded bg-accent/20 px-3 py-1 text-accent">Save {name}</button>
-          </div>
-        </Panel>
-      ))}
+    <div className="mx-auto max-w-5xl space-y-4 pt-2">
+      <header className="flex flex-wrap items-end gap-3">
+        <div><div className="eyebrow">settings</div><h1 className="display text-[44px] leading-none md:text-[56px]">How to copy.</h1></div>
+        <div className="ml-auto flex items-center gap-2">{msg && <span className="text-[12px] text-up">{msg}</span>}<button onClick={save} className="btn-primary !py-2">Save</button></div>
+      </header>
+
+      <Card title="Size">
+        <Row label="Sizing">
+          {(['brain', 'fixed', 'ratio'] as const).map((m) => (
+            <button key={m} onClick={() => set({ size_mode: m })} className={`rounded-full border px-3 py-1 text-[12px] ${c.size_mode === m ? 'border-accent bg-accent/20' : 'border-white/15 text-white/55'}`}>
+              {m === 'brain' ? 'Brain (earned × conviction)' : m === 'fixed' ? 'Fixed' : 'Ratio of their buy'}</button>))}
+        </Row>
+        <Num label="Base copy size (◎)" v={c.size_sol} on={(v) => set({ size_sol: v })} step={0.01} hint="a wallet's own size (Connectors) overrides this" />
+        {c.size_mode === 'ratio' && <Num label="Ratio of their buy" v={c.ratio} on={(v) => set({ ratio: v })} step={0.01} hint="0.1 = they buy ◎5 → you buy ◎0.5" />}
+        <Num label="Max per copy (◎)" v={c.max_buy_sol} on={(v) => set({ max_buy_sol: v })} step={0.1} />
+        <Num label="Real-money hard cap (◎)" v={c.max_buy_sol_hard} on={(v) => set({ max_buy_sol_hard: v })} step={0.05} hint="no real copy is ever bigger than this" />
+        <Toggle label="Copy their add-on buys (half size, at most twice)" on={c.copy_adds} set={(v) => set({ copy_adds: v })} />
+      </Card>
+
+      <Card title="Which trades">
+        <Num label="Ignore their buys under (◎)" v={c.min_leader_sol} on={(v) => set({ min_leader_sol: v })} step={0.01} />
+        <Num label="Don't chase past (%)" v={c.max_chase_pct} on={(v) => set({ max_chase_pct: v })} hint="skip when the price already ran this far past their fill (the brains can tighten it per wallet)" />
+        <Num label="Max open copies" v={c.max_open} on={(v) => set({ max_open: v })} />
+        <Num label="Max open per wallet" v={c.max_per_wallet} on={(v) => set({ max_per_wallet: v })} />
+        <Num label="Real daily loss limit (◎, 0 = off)" v={c.daily_loss_limit_sol} on={(v) => set({ daily_loss_limit_sol: v })} step={0.1} />
+      </Card>
+
+      <Card title="Exits">
+        <Toggle label="Mirror their sells (they sell half their bag → you sell half yours)" on={c.exits.mirror} set={(v) => setEx({ mirror: v })} />
+        <Toggle label="Use each wallet's learned exit style (Brains page)" on={c.exits.brain} set={(v) => setEx({ brain: v })} />
+        <Num label="Stop loss (%)" v={c.exits.stop_loss_pct} on={(v) => setEx({ stop_loss_pct: v })} hint="always on — a learned style can only make it tighter" />
+        <Num label="Take profit (%, 0 = off)" v={c.exits.take_profit_pct} on={(v) => setEx({ take_profit_pct: v })} />
+        <Num label="Trailing stop (%, 0 = off)" v={c.exits.trailing_pct} on={(v) => setEx({ trailing_pct: v })} hint="arms at +20%" />
+        <Num label="Max hold (min, 0 = off)" v={c.exits.max_hold_min} on={(v) => setEx({ max_hold_min: v })} />
+      </Card>
+
+      <Card title="Execution (real money)">
+        <Num label="Slippage (%)" v={c.exec.slippage_pct} on={(v) => setX({ slippage_pct: v })} hint="memecoins move fast: too tight and copies fail" />
+        <Num label="Priority fee (◎)" v={c.exec.priority_fee_sol} on={(v) => setX({ priority_fee_sol: v })} step={0.0001} hint="higher lands faster; 0.001 is a good start" />
+      </Card>
+
+      <Card title="Demo money">
+        <div className="flex items-center gap-3 text-[13px]">
+          <span className="num">◎{o.demo_balance.toFixed(3)}</span>
+          <button onClick={() => confirm('Close every demo copy and reset demo money to ◎100?') && api('/api/copy/demo/reset', { method: 'POST' }).then(load)}
+            className="rounded-full border border-white/15 px-3 py-1 text-[12px] text-white/70 hover:text-white">Reset to ◎100</button>
+        </div>
+      </Card>
+
+      <TradingWallet o={o} reload={load} />
     </div>
   );
 }
 
-function WatchEditor({ label, initial, onSave }: { label: string; initial: string; onSave: (t: string) => void }) {
-  const [t, setT] = useState(initial);
-  useEffect(() => setT(initial), [initial]);
+function TradingWallet({ o, reload }: { o: Overview; reload: () => void }) {
+  const w = o.trading_wallet;
+  const [payout, setPayout] = useState(w.payout || '');
+  const [pw, setPw] = useState('');
+  const [amt, setAmt] = useState('');
+  const [out, setOut] = useState<string | null>(null);
+  const run = (p: Promise<any>, ok: (r: any) => string) => p.then((r) => { setOut(ok(r)); reload(); }).catch((e) => setOut(String(e?.message || e)));
   return (
-    <div>
-      <div className="text-[11px] text-mute">{label}</div>
-      <textarea value={t} onChange={(e) => setT(e.target.value)} rows={5} className="w-full rounded border border-line bg-panel2 p-1 font-mono text-[11px]" />
-      <button onClick={() => onSave(t)} className="rounded border border-line px-2 py-0.5 text-[11px]">save</button>
-    </div>
+    <Card title="Trading wallet (real money)">
+      <p className="text-[12px] text-white/55">Radar never asks for your main wallet&apos;s seed phrase. It creates a separate trading wallet, keeps its key encrypted on the server,
+        and only ever holds what you deposit. Withdraw or export the key any time (both need your password).</p>
+      {!w.pubkey ? (
+        <button onClick={() => run(api('/api/copy/wallet', { method: 'POST' }), () => 'Trading wallet created — deposit SOL to it, then switch on Real money.')} className="btn-primary mt-3 !py-2">Create trading wallet</button>
+      ) : (
+        <div className="mt-3 space-y-2 text-[13px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-white/50">Deposit address</span>
+            <button onClick={() => navigator.clipboard?.writeText(w.pubkey!)} className="num break-all text-left hover:text-accent" title="Copy">{w.pubkey}</button>
+            <span className="num ml-auto">◎{(w.sol ?? 0).toFixed(4)}</span>
+            <button onClick={() => run(api('/api/copy/wallet/refresh', { method: 'POST' }), (r) => `Balance ◎${r.sol.toFixed(4)}`)} className="text-[12px] text-white/50 hover:text-white">refresh</button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <input value={payout} onChange={(e) => setPayout(e.target.value)} placeholder="Your own wallet (where withdrawals go)" className="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/40 px-3 py-1.5 text-[12px]" />
+            <button onClick={() => run(api('/api/copy/wallet/payout', { method: 'POST', body: JSON.stringify({ address: payout }) }), () => 'Payout wallet saved')} className="rounded-full border border-white/15 px-3 text-[12px]">Save</button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Password" className="w-40 rounded-lg border border-white/15 bg-black/40 px-3 py-1.5 text-[12px]" />
+            <input value={amt} onChange={(e) => setAmt(e.target.value)} placeholder="◎ (empty = all)" className="w-32 rounded-lg border border-white/15 bg-black/40 px-3 py-1.5 text-[12px]" />
+            <button onClick={() => run(api('/api/copy/wallet/withdraw', { method: 'POST', body: JSON.stringify({ sol: amt ? Number(amt) : null, password: pw }) }), (r) => `Sent — ${r.signature}`)} className="rounded-full border border-white/15 px-3 text-[12px]">Withdraw</button>
+            <button onClick={() => run(api('/api/copy/wallet/export', { method: 'POST', body: JSON.stringify({ password: pw }) }), (r) => `Private key: ${r.private_key} — ${r.note}`)} className="rounded-full border border-white/15 px-3 text-[12px]">Export key</button>
+            <button onClick={() => confirm('Forget this trading wallet? (only when it is empty)') && run(api('/api/copy/wallet/forget', { method: 'POST', body: JSON.stringify({ password: pw }) }), () => 'Forgotten')} className="rounded-full border border-down/40 px-3 text-[12px] text-down">Forget</button>
+          </div>
+        </div>
+      )}
+      {out && <p className="mt-2 break-all text-[12px] text-white/70">{out}</p>}
+    </Card>
+  );
+}
+
+function Card({ title, children }: { title: string; children: React.ReactNode }) {
+  return <section className="glass rounded-2xl p-4"><div className="eyebrow mb-3">{title}</div><div className="space-y-2.5">{children}</div></section>;
+}
+
+function Row({ label, children }: { label: string; children: React.ReactNode }) {
+  return <div className="flex flex-wrap items-center gap-2"><span className="w-56 text-[12.5px] text-white/65">{label}</span>{children}</div>;
+}
+
+function Num({ label, v, on, step = 1, hint }: { label: string; v: number; on: (v: number) => void; step?: number; hint?: string }) {
+  return (
+    <Row label={label}>
+      <input type="number" step={step} value={v} onChange={(e) => on(Number(e.target.value))}
+        className="num w-28 rounded-lg border border-white/15 bg-black/40 px-2.5 py-1 text-[13px] outline-none focus:border-accent" />
+      {hint && <span className="text-[11px] text-white/40">{hint}</span>}
+    </Row>
+  );
+}
+
+function Toggle({ label, on, set }: { label: string; on: boolean; set: (v: boolean) => void }) {
+  return (
+    <button onClick={() => set(!on)} className="flex items-center gap-3 text-left text-[12.5px] text-white/75">
+      <span className={`relative h-5 w-9 shrink-0 rounded-full transition ${on ? 'bg-accent' : 'bg-white/15'}`}><span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition ${on ? 'left-[18px]' : 'left-0.5'}`} /></span>
+      {label}
+    </button>
   );
 }

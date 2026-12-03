@@ -1,0 +1,364 @@
+"""The wallet watcher: sees every trade the wallets you copy make, as fast as the chain allows.
+
+Two independent paths race; the first to report a transaction wins (duplicates are dropped by signature):
+
+  chain       one Solana websocket (your custom RPC, else Helius, else the public node) with a `logsSubscribe` per wallet
+              at "processed" commitment — the earliest moment a node knows about the transaction. pump.fun trades are decoded
+              straight from the program's TradeEvent in the logs (mint, side, SOL, tokens, curve reserves: no extra call).
+              Anything else the wallet swaps (PumpSwap, Raydium, Jupiter …) is read from the transaction itself: one
+              getTransaction, then the wallet's token and SOL balance changes say what it bought or sold and for how much.
+  pumpportal  PumpPortal's account stream (needs an API key whose linked wallet holds ≥ 0.02 SOL) — pushes the wallets'
+              pump.fun / PumpSwap trades the instant PumpPortal sees them.
+
+The same websocket also follows the coins you hold (`logsSubscribe` per mint) so exits run on live prices.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import os
+import random
+import time
+from collections import OrderedDict
+from typing import Any, Awaitable, Callable
+
+import httpx
+
+from .adapters.chaintrades import TRADE_DISC, decode_trade
+from .health import Health, register
+
+log = logging.getLogger("radar.watcher")
+ws_health = register(Health("chainws", "stream", "Wallet watcher websocket (logsSubscribe per wallet and per held coin)"))
+ws_health.stale_after = 300
+WSOL = "So11111111111111111111111111111111111111112"
+STABLES = {"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCECDmNHf8"}   # USDC, USDT
+Emit = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+class Endpoints:
+    """Where to watch and where to send: your custom RPC first, then Helius, then env overrides, then the public node."""
+
+    def __init__(self) -> None:
+        self.helius_key: str | None = None
+        self.custom_http: str | None = None
+        self.custom_ws: str | None = None
+
+    @property
+    def ws(self) -> str:
+        if self.custom_ws:
+            return self.custom_ws
+        if self.helius_key:
+            return f"wss://mainnet.helius-rpc.com/?api-key={self.helius_key}"
+        return os.environ.get("SOLANA_WS_URL") or "wss://api.mainnet-beta.solana.com"
+
+    @property
+    def http(self) -> str:
+        if self.custom_http:
+            return self.custom_http
+        if self.helius_key:
+            return os.environ.get("HELIUS_RPC_URL") or f"https://mainnet.helius-rpc.com/?api-key={self.helius_key}"
+        return os.environ.get("SOLANA_RPC_URL") or "https://api.mainnet-beta.solana.com"
+
+    @staticmethod
+    def safe(url: str) -> str:
+        return url.split("?")[0]
+
+
+class Seen:
+    """A bounded set of recently seen signatures (the two paths report the same trade; the first one wins)."""
+
+    def __init__(self, n: int = 20000) -> None:
+        self.d: OrderedDict[str, float] = OrderedDict()
+        self.n = n
+
+    def add(self, key: str) -> bool:
+        if key in self.d:
+            return False
+        self.d[key] = time.time()
+        if len(self.d) > self.n:
+            self.d.popitem(last=False)
+        return True
+
+
+def trades_from_logs(logs: list[str]) -> list[dict[str, Any]]:
+    """Every pump.fun TradeEvent in a transaction's logs."""
+    out = []
+    for line in logs or ():
+        if not line.startswith("Program data: "):
+            continue
+        try:
+            data = base64.b64decode(line[14:])
+        except ValueError:
+            continue
+        if data[:8] == TRADE_DISC:
+            t = decode_trade(data)
+            if t:
+                out.append(t)
+    return out
+
+
+def parse_tx(tx: dict[str, Any] | None, wallet: str) -> dict[str, Any] | None:
+    """What `wallet` bought or sold in this transaction, from its balance changes (works for any DEX or router).
+    Returns None for anything that isn't a SOL <-> token swap by that wallet."""
+    if not tx or not tx.get("meta") or tx["meta"].get("err") is not None:
+        return None
+    meta, msg = tx["meta"], (tx.get("transaction") or {}).get("message") or {}
+    keys = [k["pubkey"] if isinstance(k, dict) else k for k in msg.get("accountKeys") or []]
+    la = meta.get("loadedAddresses") or {}
+    keys += list(la.get("writable") or []) + list(la.get("readonly") or [])
+    if wallet not in keys:
+        return None
+    i = keys.index(wallet)
+    pre, post = meta.get("preBalances") or [], meta.get("postBalances") or []
+    sol = ((post[i] - pre[i]) / 1e9) if i < len(pre) and i < len(post) else 0.0
+    if i == 0:
+        sol += (meta.get("fee") or 0) / 1e9                       # the network fee isn't part of the trade
+    deltas: dict[str, float] = {}
+    for side, sign in (("preTokenBalances", -1), ("postTokenBalances", 1)):
+        for b in meta.get(side) or []:
+            if b.get("owner") != wallet:
+                continue
+            amt = float(((b.get("uiTokenAmount") or {}).get("uiAmountString") or (b.get("uiTokenAmount") or {}).get("uiAmount") or 0))
+            deltas[b["mint"]] = deltas.get(b["mint"], 0.0) + sign * amt
+    sol += deltas.pop(WSOL, 0.0)                                    # wrapped SOL counts as SOL
+    if any(abs(deltas.get(s, 0.0)) > 1e-9 for s in STABLES):
+        return None                                                 # a stablecoin leg: not a memecoin copy signal
+    cands = [(m, d) for m, d in deltas.items() if abs(d) > 1e-12]
+    if not cands:
+        return None
+    mint, d = max(cands, key=lambda kv: abs(kv[1]))
+    if d > 0 and sol < -1e-6:
+        side, sol_amt = "buy", -sol
+    elif d < 0 and sol > 1e-6:
+        side, sol_amt = "sell", sol
+    else:
+        return None
+    return {"mint": mint, "side": side, "sol": sol_amt, "tokens": abs(d), "price_sol": sol_amt / abs(d) if d else None,
+            "block_time": tx.get("blockTime")}
+
+
+class ChainWatcher:
+    """One websocket, one logsSubscribe per copied wallet and per held coin. Reconnects (and resubscribes) on its own."""
+
+    def __init__(self, ep: Endpoints, on_trade: Emit, on_price: Callable[[dict[str, Any]], Awaitable[None]]) -> None:
+        self.ep, self.on_trade, self.on_price = ep, on_trade, on_price
+        self.want_wallets: set[str] = set()
+        self.want_mints: set[str] = set()
+        self.subs: dict[int, tuple[str, str]] = {}          # subscription id -> ("wallet"|"mint", address)
+        self.by_addr: dict[tuple[str, str], int] = {}
+        self.pending: dict[int, tuple[str, str]] = {}       # request id -> what it subscribes
+        self.ws: Any = None
+        self.rid = 100
+        self._stop = False
+        self.http = httpx.AsyncClient(timeout=10)
+        self.stats = {"notifications": 0, "trades": 0, "tx_lookups": 0, "tx_misses": 0, "reconnects": 0}
+        self.url_now = ""
+
+    async def _send(self, obj: dict[str, Any]) -> None:
+        if self.ws is not None:
+            await self.ws.send(json.dumps(obj))
+
+    async def _sub(self, kind: str, addr: str) -> None:
+        self.rid += 1
+        self.pending[self.rid] = (kind, addr)
+        await self._send({"jsonrpc": "2.0", "id": self.rid, "method": "logsSubscribe",
+                          "params": [{"mentions": [addr]}, {"commitment": "processed"}]})
+
+    async def _unsub(self, kind: str, addr: str) -> None:
+        sid = self.by_addr.pop((kind, addr), None)
+        if sid is None:
+            return
+        self.subs.pop(sid, None)
+        self.rid += 1
+        await self._send({"jsonrpc": "2.0", "id": self.rid, "method": "logsUnsubscribe", "params": [sid]})
+
+    async def sync(self, wallets: set[str], mints: set[str]) -> None:
+        """Bring the live subscriptions in line with what should be watched (called whenever the lists change)."""
+        self.want_wallets, self.want_mints = set(wallets), set(mints)
+        if self.ws is None:
+            return
+        have = {(k, a) for (k, a) in self.by_addr} | set(self.pending.values())
+        want = {("wallet", w) for w in wallets} | {("mint", m) for m in mints}
+        for kind, addr in want - have:
+            await self._sub(kind, addr)
+        for kind, addr in {(k, a) for (k, a) in self.by_addr} - want:
+            await self._unsub(kind, addr)
+
+    def stop(self) -> None:
+        self._stop = True
+
+    async def run(self) -> None:
+        import websockets
+        backoff = 1.0
+        while not self._stop:
+            self.subs.clear()
+            self.by_addr.clear()
+            self.pending.clear()
+            self.url_now = self.ep.ws
+            try:
+                async with websockets.connect(self.url_now, ping_interval=20, ping_timeout=20, open_timeout=15, max_size=2**23) as ws:
+                    self.ws = ws
+                    ws_health.connected = True
+                    ws_health.ok()
+                    backoff = 1.0
+                    await self.sync(self.want_wallets, self.want_mints)
+                    async for raw in ws:
+                        ws_health.messages += 1
+                        ws_health.last_ok = time.time()
+                        try:
+                            await self.on_message(json.loads(raw))
+                        except Exception:  # noqa: BLE001 - one bad message must not kill the watcher
+                            log.exception("watcher: handler error")
+                        if self.ep.ws != self.url_now:          # endpoint changed (key added): reconnect on it
+                            break
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                ws_health.fail(f"{type(e).__name__}: {e}".replace(self.url_now, self.ep.safe(self.url_now)))
+            finally:
+                self.ws = None
+                ws_health.connected = False
+            if self._stop:
+                break
+            self.stats["reconnects"] += 1
+            await asyncio.sleep(backoff + random.random() * 0.5)
+            backoff = min(backoff * 2, 20)
+
+    async def on_message(self, msg: dict[str, Any]) -> None:
+        if "id" in msg and msg["id"] in self.pending:
+            kind, addr = self.pending.pop(msg["id"])
+            if isinstance(msg.get("result"), int):
+                self.subs[msg["result"]] = (kind, addr)
+                self.by_addr[(kind, addr)] = msg["result"]
+            else:                                            # refused (rate limit, bad address): retried on the next sync
+                log.warning("watcher: subscribe %s %s refused: %s", kind, addr[:8], str(msg.get("error"))[:120])
+            return
+        if msg.get("method") != "logsNotification":
+            return
+        params = msg.get("params") or {}
+        what = self.subs.get(params.get("subscription"))
+        v = (params.get("result") or {}).get("value") or {}
+        if not what or v.get("err") is not None:
+            return
+        self.stats["notifications"] += 1
+        kind, addr = what
+        sig = v.get("signature")
+        events = trades_from_logs(v.get("logs") or [])
+        now = time.time()
+        for t in events:                                    # every pump.fun trade in it is also a fresh price for that coin
+            await self.on_price({"mint": t["mint"], "mcap_sol": t["marketCapSol"], "vsol": t["vSolInBondingCurve"], "src": "chain", "ts": now})
+        if kind != "wallet":
+            return
+        mine = [t for t in events if t["traderPublicKey"] == addr]
+        for k, t in enumerate(mine):
+            self.stats["trades"] += 1
+            await self.on_trade({"wallet": addr, "sig": sig if not k else f"{sig}:{k}", "mint": t["mint"], "side": t["txType"],
+                                 "sol": t["solAmount"], "tokens": t["tokenAmount"], "mcap_sol": t["marketCapSol"],
+                                 "vsol": t["vSolInBondingCurve"], "price_sol": (t["marketCapSol"] or 0) / 1e9 or None,
+                                 "source": "chain", "detected": now, "pool": "pump"})
+        if not mine and sig:
+            asyncio.get_running_loop().create_task(self._lookup(addr, sig, now))
+
+    async def _lookup(self, wallet: str, sig: str, t0: float) -> None:
+        """Not a pump.fun curve trade: read the transaction to see what the wallet swapped (any DEX)."""
+        self.stats["tx_lookups"] += 1
+        tx = None
+        for delay in (0.25, 0.35, 0.5, 0.8, 1.2, 2.0):           # a "processed" tx takes a moment to be fetchable
+            await asyncio.sleep(delay)
+            try:
+                r = await self.http.post(self.ep.http, json={"jsonrpc": "2.0", "id": 1, "method": "getTransaction",
+                                                             "params": [sig, {"encoding": "jsonParsed", "commitment": "confirmed",
+                                                                              "maxSupportedTransactionVersion": 0}]})
+                tx = r.json().get("result")
+            except (httpx.HTTPError, ValueError):
+                tx = None
+            if tx:
+                break
+        p = parse_tx(tx, wallet)
+        if not p:
+            if tx is None:
+                self.stats["tx_misses"] += 1
+            return
+        self.stats["trades"] += 1
+        await self.on_trade({"wallet": wallet, "sig": sig, "mint": p["mint"], "side": p["side"], "sol": p["sol"], "tokens": p["tokens"],
+                             "price_sol": p["price_sol"], "mcap_sol": (p["price_sol"] or 0) * 1e9 or None, "vsol": None,
+                             "source": "chain-tx", "detected": t0, "pool": "dex"})
+
+    def snapshot(self) -> dict[str, Any]:
+        return {"connected": self.ws is not None, "endpoint": self.ep.safe(self.url_now or self.ep.ws),
+                "wallets_watched": sum(1 for k, _ in self.by_addr if k == "wallet"),
+                "coins_watched": sum(1 for k, _ in self.by_addr if k == "mint"), **self.stats,
+                "last_error": ws_health.last_error_msg if ws_health.last_error and ws_health.last_error > (ws_health.last_ok or 0) else None}
+
+
+class PumpWatch:
+    """PumpPortal's account + token streams (only with an API key): the wallets' pump.fun / PumpSwap trades, and live trades
+    of the coins you hold. Migrations mark coins as graduated."""
+
+    def __init__(self, on_trade: Emit, on_price: Callable[[dict[str, Any]], Awaitable[None]],
+                 on_migrate: Callable[[str], Awaitable[None]]) -> None:
+        from .adapters.pumpportal import PumpPortal
+        self.on_trade_cb, self.on_price, self.on_migrate_cb = on_trade, on_price, on_migrate
+        self.wallets: set[str] = set()
+        outer = self
+
+        class _PP(PumpPortal):
+            async def on_open(self) -> None:              # no launch firehose: only what the copy trader needs
+                await self.send({"method": "subscribeMigration"})
+                if self.over_budget:
+                    self.saving = True
+                    return
+                if self.token_subs:
+                    await self.send({"method": "subscribeTokenTrade", "keys": sorted(self.token_subs)})
+                await self._chunked("subscribeAccountTrade", self.account_subs)
+
+        async def _create(m: dict[str, Any]) -> None:
+            return None
+
+        async def _trade(m: dict[str, Any]) -> None:
+            await outer._on_trade(m)
+
+        async def _migrate(m: dict[str, Any]) -> None:
+            if m.get("mint"):
+                await outer.on_migrate_cb(m["mint"])
+        self.pp = _PP(_create, _trade, _migrate)
+        self.task: asyncio.Task | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return self.pp.has_key
+
+    def set_key(self, key: str | None) -> None:
+        self.pp.set_key(key)
+        if self.pp.has_key and (self.task is None or self.task.done()):
+            self.pp._stop = False
+            self.task = asyncio.get_running_loop().create_task(self.pp.run())
+        elif not self.pp.has_key and self.task is not None:
+            self.pp.stop()
+
+    async def sync(self, wallets: set[str], mints: set[str]) -> None:
+        self.wallets = set(wallets)
+        await self.pp.set_account_trades(set(wallets))
+        await self.pp.set_token_trades(sorted(mints))
+
+    async def _on_trade(self, m: dict[str, Any]) -> None:
+        now = time.time()
+        mint = m.get("mint")
+        if mint and m.get("marketCapSol"):
+            await self.on_price({"mint": mint, "mcap_sol": m.get("marketCapSol"), "vsol": m.get("vSolInBondingCurve"),
+                                 "src": "pumpportal", "ts": now, "pool": m.get("pool")})
+        w = m.get("traderPublicKey")
+        if w in self.wallets and m.get("txType") in ("buy", "sell"):
+            mc = m.get("marketCapSol")
+            await self.on_trade_cb({"wallet": w, "sig": m.get("signature"), "mint": mint, "side": m["txType"], "sol": m.get("solAmount"),
+                                    "tokens": m.get("tokenAmount"), "mcap_sol": mc, "vsol": m.get("vSolInBondingCurve"),
+                                    "price_sol": (mc / 1e9) if mc else None, "source": "pumpportal", "detected": now,
+                                    "pool": m.get("pool") or "pump"})
+
+    def snapshot(self) -> dict[str, Any]:
+        pp = self.pp
+        return {"enabled": pp.has_key, "connected": pp.ws is not None, "trades_90s": pp.trade_rate(90),
+                "est_cost_sol_today": pp.est_cost_sol_today(), "budget_sol": pp.budget_sol, "paused_for_budget": pp.saving,
+                "says": pp.notices[:3]}

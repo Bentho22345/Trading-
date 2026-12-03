@@ -1,6 +1,6 @@
 // Radar service worker: makes the app installable and opens instantly. HTML is network-first (a deploy shows up on the
 // next load), hashed static assets are cache-first (they never change), the API and live socket are never cached.
-const CACHE = 'radar-v1';
+const CACHE = 'radar-v2';
 self.addEventListener('install', (e) => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/']))); });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));

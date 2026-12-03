@@ -1,4 +1,4 @@
-"""Alert fan-out: UI (+ browser notification), Telegram bot, ntfy phone push, Discord webhook."""
+"""Alert fan-out for copy trades: UI, Telegram bot, ntfy phone push, Discord webhook."""
 from __future__ import annotations
 
 import asyncio
@@ -26,17 +26,9 @@ class Alerts:
         self.tg_muted_until = 0.0
         self.tg_sent = 0
 
-    async def cooldown_until(self) -> float:
-        return float(await self.cfg.kv_get("risk:cooldown_until", 0) or 0)
-
     async def send(self, kind: str, title: str, body: str = "", token: str | None = None,
                    dedupe: str | None = None, ttl: float = 900, extra: dict[str, Any] | None = None) -> dict[str, Any] | None:
         now = time.time()
-        a_cfg = self.cfg.scoring.get("alerts", {})
-        if kind == "buy" and not a_cfg.get("buy_signal", True):
-            return None
-        if kind == "buy" and a_cfg.get("cooldown_mutes_buy", True) and await self.cooldown_until() > now:
-            return None
         key = dedupe or f"{kind}:{token}:{title}"
         if self.recent.get(key, 0) > now - ttl:
             return None
@@ -122,5 +114,5 @@ def coin_buttons(mint: str) -> list[list[dict[str, str]]]:
              {"text": "DexScreener", "url": f"https://dexscreener.com/solana/{mint}"},
              {"text": "Axiom", "url": f"https://axiom.trade/t/{mint}"}]]
     if public_url():
-        rows.append([{"text": "Open in Radar", "url": f"{public_url()}/token?a={mint}"}])
+        rows.append([{"text": "Open Radar", "url": f"{public_url()}/"}])
     return rows

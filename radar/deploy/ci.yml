@@ -37,4 +37,4 @@ jobs:
           for i in $(seq 1 30); do curl -fs localhost:8000/api/healthz && break; sleep 1; done
           curl -fs localhost:8000/api/healthz
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/api/connectors)" = 401
-          curl -fs localhost:8000/ | grep -q "Memecoin Radar"
+          curl -fs localhost:8000/ | grep -q "Copy Trader"

@@ -56,35 +56,18 @@ def _size(p: str) -> float | None:
 
 
 async def prune_extra(db: Any, hard: bool = False) -> None:
-    now = time.time()
-    day = 86400
-    for sql, age in (("DELETE FROM x_tweets WHERE ts < ?", 7), ("DELETE FROM x_spawns WHERE ts < ?", 7),
-                     ("DELETE FROM x_calls WHERE ts < ?", 30), ("DELETE FROM x_events WHERE ts < ?", 30),
-                     ("DELETE FROM wallet_intel WHERE checked < ?", 14), ("DELETE FROM ai_labels WHERE ts < ?", 3),
-                     ("DELETE FROM strategy_hits WHERE ts < ?", 45), ("DELETE FROM snipe_calls WHERE call_ts < ?", 60),
-                     ("DELETE FROM auto_orders WHERE ts < ?", 90), ("DELETE FROM auto_equity WHERE ts < ?", 30), ("DELETE FROM trend_items WHERE ts < ?", 3)):
-        try:
-            await db.exec(sql, (now - age * day,))
-        except Exception:  # noqa: BLE001 - a table from a newer feature may not exist yet
-            pass
-    # the Helius 1-year backfill can store millions of wallet trades; keep the newest N (the leaderboard needs recent ones most)
-    try:
-        cap = int(os.environ.get("TRADER_TRADES_MAX", "1200000"))
-        row = await db.one("SELECT ts FROM trader_trades ORDER BY ts DESC LIMIT 1 OFFSET ?", (cap,))
-        if row:
-            await db.exec("DELETE FROM trader_trades WHERE ts <= ?", (row["ts"],))
-            STATE["trades_capped"] = STATE.get("trades_capped", 0) + 1
-    except Exception:  # noqa: BLE001
-        pass
+    """Keep the copy trader's history bounded: the leaders' trade log and orders for 60 days (14 when disk is low), equity 30."""
+    now, day = time.time(), 86400
+    keep = 14 if hard else 60
     if hard:
         STATE["hard_prunes"] += 1
-        for sql, age in (("DELETE FROM trader_trades WHERE ts < ?", 120), ("DELETE FROM pump_trades WHERE ts < ?", 1),
-                         ("DELETE FROM price_ticks WHERE ts < ?", 1), ("DELETE FROM social_events WHERE ts < ?", 1),
-                         ("DELETE FROM x_tweets WHERE ts < ?", 2)):
-            try:
-                await db.exec(sql, (now - age * day,))
-            except Exception:  # noqa: BLE001
-                pass
+    for sql, age in (("DELETE FROM copy_trades WHERE ts < ?", keep), ("DELETE FROM copy_orders WHERE ts < ?", keep),
+                     ("DELETE FROM copy_equity WHERE ts < ?", 30), ("DELETE FROM alerts WHERE ts < ?", 30),
+                     ("DELETE FROM copy_positions WHERE status IN ('closed','failed') AND opened < ?", keep * 3)):
+        try:
+            await db.exec(sql, (now - age * day,))
+        except Exception:  # noqa: BLE001
+            pass
 
 
 async def disk_loop(db: Any, path: str) -> None:
@@ -122,15 +105,8 @@ async def memory_loop(S: Any) -> None:
             continue
         STATE["cache_trims"] += 1
         log.warning("memory %.0f MB ≥ %.0f MB: trimming caches", r, limit)
-        for obj, attr in ((getattr(S, "onchain", None), "cache"), (getattr(S, "sniper", None), "dev_cache"),
-                          (getattr(S, "social", None), "text_authors")):
-            try:
-                getattr(obj, attr).clear()
-            except AttributeError:
-                pass
-        sn = getattr(S, "sniper", None)
-        if sn is not None:
-            now = time.time()
-            for m in [m for m, L in sn.launches.items() if not L.result or (L.result.get("tier") in ("PASS", "TRAP") and now - L.created > 600)]:
-                sn.launches.pop(m, None)
+        ct = getattr(S, "copy", None)
+        if ct is not None:
+            held = {p["mint"] for p in ct.open.values()}
+            ct.prices.p = {m: e for m, e in ct.prices.p.items() if m in held}
         gc.collect()

@@ -38,19 +38,17 @@ class TradeError(RuntimeError):
 
 
 class Chain:
-    """Minimal Solana JSON-RPC client (Helius when connected, else SOLANA_RPC_URL / public mainnet)."""
+    """Minimal Solana JSON-RPC client on the copy trader's endpoints (your custom RPC, else Helius, else public)."""
 
-    def __init__(self, helius: Any = None) -> None:
-        self.helius = helius
-        self.client = httpx.AsyncClient(timeout=20)
+    def __init__(self, ep: Any = None) -> None:
+        self.ep = ep
+        self.client = httpx.AsyncClient(timeout=20, limits=httpx.Limits(max_keepalive_connections=10, keepalive_expiry=120))
 
     @property
     def url(self) -> str:
-        if os.environ.get("SOLANA_RPC_URL"):
-            return os.environ["SOLANA_RPC_URL"]
-        if self.helius is not None and self.helius.enabled:
-            return self.helius.rpc_url
-        return "https://api.mainnet-beta.solana.com"
+        if self.ep is not None:
+            return self.ep.http
+        return os.environ.get("SOLANA_RPC_URL") or "https://api.mainnet-beta.solana.com"
 
     async def rpc(self, method: str, params: list[Any]) -> Any:
         r = await self.client.post(self.url, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
@@ -97,7 +95,9 @@ class Chain:
 class TradingWallet:
     def __init__(self, cfg: Any, chain: Chain) -> None:
         self.cfg, self.chain = cfg, chain
-        self.client = httpx.AsyncClient(timeout=20)
+        self.client = httpx.AsyncClient(timeout=20, limits=httpx.Limits(max_keepalive_connections=10, keepalive_expiry=120))
+        self._kp_cache: Any = None                           # decrypted once: no AES work on the hot path
+        self.sol_cached: tuple[float, float] = (0.0, 0.0)    # (ts, SOL balance) refreshed in the background
 
     async def info(self) -> dict[str, Any] | None:
         return await self.cfg.kv_get("autopilot:wallet")
@@ -116,14 +116,18 @@ class TradingWallet:
         return {"pubkey": w["pubkey"], "created": w["created"]}
 
     async def forget(self) -> None:
+        self._kp_cache = None
         await self.cfg.kv_set("autopilot:wallet", None)
 
     async def _kp(self) -> Any:
+        if self._kp_cache is not None:
+            return self._kp_cache
         from solders.keypair import Keypair
         w = await self.info()
         if not w:
-            raise TradeError("No trading wallet yet — create one on the Autopilot page")
-        return Keypair.from_base58_string(secrets.decrypt(w["secret_enc"])["sk"])
+            raise TradeError("No trading wallet yet — create one on the Settings page")
+        self._kp_cache = Keypair.from_base58_string(secrets.decrypt(w["secret_enc"])["sk"])
+        return self._kp_cache
 
     async def export_key(self) -> str:
         return str(await self._kp())
@@ -222,3 +226,60 @@ class TradingWallet:
         after_sol, after_tok = await self.chain.sol_balance(pub), await self.chain.token_balance(pub, mint)
         exec_h.ok()
         return {"sig": sig, "route": route, "tokens": max(0.0, before_tok - after_tok), "sol": max(0.0, after_sol - before_sol)}
+
+
+    # ---------------- the copy trader's fast path: send first, account after ----------------
+    async def refresh_balance(self) -> float:
+        pub = await self.pubkey()
+        if not pub:
+            return 0.0
+        bal = await self.chain.sol_balance(pub)
+        self.sol_cached = (time.time(), bal)
+        return bal
+
+    async def fast_buy(self, mint: str, sol: float, slippage_pct: float, prio_sol: float) -> dict[str, Any]:
+        """Build (PumpPortal local tx, Jupiter fallback), sign with the cached key and send — no balance round trips on the
+        way in. Returns as soon as the transaction is sent; settle() reads what actually filled."""
+        if not await self.pubkey():
+            raise TradeError("No trading wallet")
+        ts, bal = self.sol_cached
+        if ts and bal < sol + prio_sol + 0.003:
+            raise TradeError(f"Trading wallet has {bal:.4f} SOL — not enough for a {sol} SOL copy plus fees")
+        try:
+            raw, route = await self._pumpportal("buy", mint, sol, True, slippage_pct, prio_sol), "pumpportal"
+        except (TradeError, httpx.HTTPError) as e:
+            log.info("pumpportal buy failed (%s), trying Jupiter", e)
+            raw, route = await self._jupiter(WSOL, mint, int(sol * LAMPORTS), slippage_pct, prio_sol), "jupiter"
+        sig = await self.chain.send(await self.sign(raw))
+        self.sol_cached = (ts, bal - sol - prio_sol)
+        return {"sig": sig, "route": route}
+
+    async def fast_sell(self, mint: str, tokens: float, all_: bool, slippage_pct: float, prio_sol: float, decimals: int = 6) -> dict[str, Any]:
+        amount: float | str = "100%" if all_ else round(tokens, decimals)
+        try:
+            raw, route = await self._pumpportal("sell", mint, amount, False, slippage_pct, prio_sol), "pumpportal"
+        except (TradeError, httpx.HTTPError) as e:
+            log.info("pumpportal sell failed (%s), trying Jupiter", e)
+            pub = await self.pubkey()
+            qty = await self.chain.token_balance(pub, mint) if all_ else tokens
+            raw, route = await self._jupiter(mint, WSOL, int(qty * 10 ** decimals), slippage_pct, prio_sol), "jupiter"
+        sig = await self.chain.send(await self.sign(raw))
+        return {"sig": sig, "route": route}
+
+    async def settle(self, sig: str) -> dict[str, Any]:
+        """Wait for the transaction, then read exactly what it did to this wallet (token and SOL deltas)."""
+        from .watcher import parse_tx
+        if not await self.chain.confirm(sig, timeout=60):
+            raise TradeError(f"not confirmed in time (signature {sig})")
+        pub = await self.pubkey()
+        for _ in range(6):
+            tx = await self.chain.rpc("getTransaction", [sig, {"encoding": "jsonParsed", "commitment": "confirmed",
+                                                               "maxSupportedTransactionVersion": 0}])
+            if tx:
+                p = parse_tx(tx, pub)
+                if p:
+                    exec_h.ok()
+                    return p
+                break
+            await asyncio.sleep(0.5)
+        raise TradeError("confirmed, but the swap couldn't be read back from the chain")
