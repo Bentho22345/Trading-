@@ -3,4 +3,5 @@
 pub mod engine;
 pub mod gate;
 pub mod keystore;
+pub mod replay;
 pub mod runtime;

@@ -7,6 +7,7 @@
 //!   go-live [--config P]           type GO LIVE after a passing soak report
 //!   totp-setup                     print a new dashboard TOTP secret
 //!   scout [--csv P] [--days N]     grade tracked wallets from recorded trades
+//!   replay --dir P                 shadow-replay recorded transactions
 //!
 //! Threads: one pinned engine thread (all trading state), a tokio runtime
 //! for feeds/senders/API/Telegram/metrics, one SQLite writer thread.
@@ -114,6 +115,23 @@ fn main() -> Result<()> {
             Ok(())
         }
         "scout" => scout(a),
+        "replay" => {
+            let Some(dir) = &a.dir else {
+                eprintln!("replay needs --dir <folder of getTransaction JSON files>");
+                std::process::exit(2);
+            };
+            let c = MirrorConfig::load(&a.config)?;
+            let leaders = LeadersFile::load(&a.leaders)?;
+            if leaders.is_empty() {
+                eprintln!("no leaders in {}: replay mirrors only configured leaders", a.leaders.display());
+                std::process::exit(2);
+            }
+            let (txs, accts) = mirror_core::replay::load_dir(dir)?;
+            println!("replaying {} transactions ({} account snapshots) for {} leader(s), shadow mode\n", txs.len(), accts.len(), leaders.len());
+            let ev = mirror_core::replay::replay(c, leaders, &txs, &accts);
+            print!("{}", mirror_core::replay::render(&ev));
+            Ok(())
+        }
         "totp-setup" => {
             let s = mirror_api::totp::new_secret();
             println!("Add this to your authenticator app, then store the secret as MIRROR_TOTP_SECRET\n(systemd: LoadCredentialEncrypted / Environment file with mode 600):\n\nsecret: {s}\nuri:    {}", mirror_api::totp::otpauth_uri(&s));
