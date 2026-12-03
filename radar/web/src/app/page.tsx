@@ -22,7 +22,7 @@ type Snap = {
     helius_tx?: { connected: boolean; available: boolean | null; trades: number };
     pumpportal: { enabled: boolean; connected: boolean; trades_90s: number; says?: { text: string }[] } };
   real_phrase?: string; password_set?: boolean; trading_wallet?: { pubkey: string | null; sol: number | null };
-  route?: 'lightning' | 'local'; speed?: { rpc_ms: number | null; chain_lag_ms: number | null }; lightning?: { key: boolean; pubkey: string | null; sol: number | null };
+  route?: 'lightning' | 'local'; speed?: { rpc_ms: number | null; chain_lag_ms: number | null; public_rpc: boolean; rate_limited: number }; lightning?: { key: boolean; pubkey: string | null; sol: number | null };
 };
 
 const sym = (s: string | null, mint: string) => (s ? `$${s}` : `${mint.slice(0, 4)}…${mint.slice(-4)}`);
@@ -96,6 +96,16 @@ export default function CopyPage() {
       </section>
       {eq.length > 2 && <div className="glass rounded-2xl p-3"><div className="eyebrow mb-1">Equity</div><AreaSpark data={eq} w={1400} h={70} up={eq[eq.length - 1] >= eq[0]} /></div>}
       {d.stats.last_error && <p className="text-[12px] text-down">Last error: {d.stats.last_error}</p>}
+      {d.speed?.public_rpc && (
+        <div className="rounded-xl border border-warn/40 bg-warn/10 px-4 py-2.5 text-[12.5px]">
+          <b>You&apos;re on the free public Solana node.</b> It drops wallet notifications and rate-limits lookups, so some of your wallets&apos;
+          buys and sells never reach Radar{d.speed.rate_limited ? <> — it has refused Radar <b className="num">{d.speed.rate_limited}×</b> so far</> : null}.
+          Add a free Helius key (or your own RPC) on <Link href="/connectors" className="underline">Connectors</Link> — it&apos;s the fix.
+        </div>
+      )}
+      {!d.speed?.public_rpc && (d.speed?.rate_limited ?? 0) > 0 && (
+        <p className="text-[12px] text-warn">Your RPC has rate-limited Radar {d.speed?.rate_limited}× — some trades may have been missed. A higher plan fixes it.</p>
+      )}
 
       <div className="grid gap-4 xl:grid-cols-[1fr_1.15fr]">
         <section className="glass overflow-hidden rounded-2xl">

@@ -202,13 +202,15 @@ class CopyTrader:
                                 await self.wallet.refresh_lightning()
                         elif n % 15 == 0:
                             await self.wallet.refresh_balance()
-                    if n % 3 == 0:
-                        await self.reconcile()
+                    pub = self.ep.public                                 # the free node: optional calls go slow
+                    calm = time.time() - getattr(self.chain, "limited_at", 0.0) > 30   # back off for 30 s after any 429
+                    if calm and n % (9 if pub else 3) == 0:
+                        await self.reconcile(3 if pub else 8)
                     if self.c["exec"]["jito"] and n % 600 == 1 and hasattr(self.wallet, "refresh_tip_accounts"):
                         await self.wallet.refresh_tip_accounts()
-                    if n % 10 == 0:
+                    if calm and n % (60 if pub else 10) == 0:
                         await self.refresh_leader_balances()
-                    if n % 15 == 2:
+                    if calm and n % (60 if pub else 15) == 2:
                         await self.ping_rpc()
                     if n % 60 == 0:
                         await self.equity_tick()
@@ -380,7 +382,8 @@ class CopyTrader:
             self._brain_dirty = self._brain_dirty or time.time()
 
     def _after_buy(self, t: dict[str, Any]) -> None:
-        if t["side"] == "buy" and t.get("tokens_after") is None and self.c["mode"] != "off":
+        if t["side"] == "buy" and t.get("tokens_after") is None and self.c["mode"] != "off" and \
+                time.time() - getattr(self.chain, "limited_at", 0.0) > 30:
             asyncio.get_running_loop().create_task(self._sync_bag((t["wallet"], t["mint"])))
 
     async def dispatch(self, t: dict[str, Any]) -> None:
@@ -600,6 +603,10 @@ class CopyTrader:
     # ---------------- missed sells: their real token balance ----------------
     async def _rpc(self, method: str, params: list[Any]) -> Any:
         r = await self.chain.http.post(self.ep.http, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, timeout=4)
+        if r.status_code == 429:
+            self.chain.stats["rate_limited"] += 1
+            self.chain.limited_at = time.time()
+            raise TradeError("RPC rate limit (429)")
         return r.json().get("result")
 
     async def ping_rpc(self) -> None:
@@ -616,7 +623,7 @@ class CopyTrader:
         def p50(v: list[float]) -> int | None:
             return round(sorted(v)[len(v) // 2]) if v else None
         pp = self.pump.snapshot()
-        return {"rpc_ms": p50(self.rpc_ms), "chain_lag_ms": p50(self.chain.lag_ms), "custom_rpc": bool(self.ep.custom_http),
+        return {"rpc_ms": p50(self.rpc_ms), "public_rpc": self.ep.public, "rate_limited": self.chain.stats.get("rate_limited", 0), "chain_lag_ms": p50(self.chain.lag_ms), "custom_rpc": bool(self.ep.custom_http),
                 "helius": bool(self.ep.helius_key), "tx_stream": bool(self.htx.available), "tx_stream_url": bool(self.htx.url),
                 "pumpportal_stream": bool(pp.get("enabled")) and bool(pp.get("connected")), "route": self.route(),
                 "jito": self.c["exec"]["jito"], "priority_fee_sol": self.c["exec"]["priority_fee_sol"],
@@ -642,14 +649,14 @@ class CopyTrader:
         return sum(float(((((a.get("account") or {}).get("data") or {}).get("parsed") or {}).get("info") or {})
                          .get("tokenAmount", {}).get("uiAmountString") or 0) for a in res.get("value") or [])
 
-    async def reconcile(self) -> None:
+    async def reconcile(self, per_pass: int = 8) -> None:
         """Catch sells the streams missed: compare what each wallet really holds with what we think it holds. A gap has to
         show on two checks in a row (a few seconds apart) so a sell that is merely still on its way isn't sold twice."""
         held = [p for p in self.open.values() if p["status"] == "open" and time.time() - p["opened"] > 6 and p["id"] not in self.busy]
         if not held:
             return
         self._recon_i = (self._recon_i + 1) % len(held)
-        for p in (held[self._recon_i:] + held[:self._recon_i])[:8]:
+        for p in (held[self._recon_i:] + held[:self._recon_i])[:per_pass]:
             key = (p["wallet"], p["mint"])
             try:
                 bal = await self.leader_token_balance(*key)

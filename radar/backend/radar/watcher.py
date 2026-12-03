@@ -62,6 +62,11 @@ class Endpoints:
             return os.environ.get("HELIUS_RPC_URL") or f"https://mainnet.helius-rpc.com/?api-key={self.helius_key}"
         return os.environ.get("SOLANA_RPC_URL") or "https://api.mainnet-beta.solana.com"
 
+    @property
+    def public(self) -> bool:
+        """On the free public node (no custom RPC, no Helius, no env override): it rate-limits hard, so go easy on it."""
+        return not (self.custom_http or self.helius_key or os.environ.get("SOLANA_RPC_URL"))
+
     @staticmethod
     def safe(url: str) -> str:
         return url.split("?")[0]
@@ -158,7 +163,8 @@ class ChainWatcher:
         self.rid = 100
         self._stop = False
         self.http = httpx.AsyncClient(timeout=10)
-        self.stats = {"notifications": 0, "trades": 0, "tx_lookups": 0, "tx_misses": 0, "reconnects": 0}
+        self.stats = {"notifications": 0, "trades": 0, "tx_lookups": 0, "tx_misses": 0, "reconnects": 0, "rate_limited": 0}
+        self.limited_at = 0.0                               # last time the RPC said 429 (everything optional backs off)
         self.slot = 0                                       # the newest slot the node has told us about (slotSubscribe)
         self.lag_ms: list[float] = []                       # how far behind the chain each wallet notification arrived
         self.url_now = ""
@@ -279,12 +285,19 @@ class ChainWatcher:
         """Not a pump.fun curve trade: read the transaction to see what the wallet swapped (any DEX)."""
         self.stats["tx_lookups"] += 1
         tx = None
-        for delay in (0.1, 0.15, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1.0, 1.5):   # poll fast: a "processed" tx is fetchable within ~0.5 s
+        fast = (0.1, 0.15, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1.0, 1.5)   # paid node: a "processed" tx is fetchable within ~0.5 s
+        gentle = (0.4, 0.6, 0.8, 1.2, 1.8, 2.5, 4.0)                          # public node: fewer calls, or it rate-limits us
+        for delay in (gentle if self.ep.public else fast):
             await asyncio.sleep(delay)
             try:
                 r = await self.http.post(self.ep.http, json={"jsonrpc": "2.0", "id": 1, "method": "getTransaction",
                                                              "params": [sig, {"encoding": "jsonParsed", "commitment": "confirmed",
                                                                               "maxSupportedTransactionVersion": 0}]})
+                if r.status_code == 429 or "429" in r.text[:200]:
+                    self.stats["rate_limited"] += 1
+                    self.limited_at = time.time()
+                    await asyncio.sleep(1.0)
+                    continue
                 tx = r.json().get("result")
             except (httpx.HTTPError, ValueError):
                 tx = None
